@@ -178,3 +178,17 @@ test.describe('mobile', () => {
     await expect(page.locator('#tab-model')).toHaveClass(/active/);
   });
 });
+
+test('works under a Home Assistant Ingress prefix', async ({ page }) => {
+  const prefix = '/api/hassio_ingress/e2e-token/';
+  const requests = [];
+  page.on('request', (r) => requests.push(new URL(r.url()).pathname));
+  await page.goto(prefix);
+  await expect(page.locator('#drawer-content .conv-item.active')).toHaveCount(1);
+  await page.locator('#prompt-input').fill('Sous Ingress');
+  await page.locator('#prompt-input').press('Enter');
+  await expect(page.locator('#messages-list .message-row.assistant strong', { hasText: 'Sous Ingress' })).toBeVisible();
+  // Every module and API call went through the prefix.
+  const local = requests.filter((p) => !p.startsWith(prefix));
+  expect(local).toEqual([]);
+});
