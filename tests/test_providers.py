@@ -627,5 +627,87 @@ class TestWebTools(unittest.TestCase):
             self.assertEqual(ha_tools.execute_ha_tool("web_search", {"query": "x"}), {"results": [1]})
 
 
+FAKE_MCP_SERVER = r"""
+import json, sys
+TOOLS = [
+    {"name": "ha_config_set_script", "description": "long upstream text", "inputSchema": {"type": "object",
+        "additionalProperties": False, "required": ["script_id", "config"], "properties": {
+            "script_id": {"type": "string", "title": "Script Id"},
+            "config": {"anyOf": [{"type": "string"}, {"type": "object", "additionalProperties": True}], "description": "cfg"},
+            "labels": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}], "default": None}}}},
+    {"name": "ha_config_remove_script", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "ha_get_overview", "inputSchema": {"type": "object", "properties": {}}},
+]
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
+    elif msg["method"] == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
+        result = {"tools": TOOLS}
+    elif msg["method"] == "tools/call":
+        args = msg["params"]["arguments"]
+        result = {"content": [{"type": "text", "text": json.dumps({"success": True, "args": args})}], "isError": False}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"""
+
+
+class TestHaMcpTools(unittest.TestCase):
+    def setUp(self) -> None:
+        from bridge.providers import ha_mcp_tools
+        self.m = ha_mcp_tools
+        self.tmp = tempfile.mkdtemp()
+        script = Path(self.tmp) / "fake_mcp.py"
+        script.write_text(FAKE_MCP_SERVER, encoding="utf-8")
+        self.client = ha_mcp_tools.McpStdioClient([sys.executable, str(script)], env={})
+        self.patches = [
+            mock.patch.object(ha_mcp_tools, "_client", self.client),
+            mock.patch.object(ha_mcp_tools, "_definitions", None),
+            mock.patch.object(ha_mcp_tools, "_last_failure", 0.0),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in self.patches:
+            p.stop()
+        self.client.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_only_curated_tools_with_simplified_schemas(self) -> None:
+        defs = self.m.get_config_tool_definitions()
+        self.assertEqual([d["function"]["name"] for d in defs], ["ha_config_set_script"])  # no remove, no overview
+        fn = defs[0]["function"]
+        self.assertTrue(fn["description"].startswith("Crée ou remplace un script"))
+        self.assertEqual(fn["parameters"], {"type": "object", "required": ["script_id", "config"], "properties": {
+            "script_id": {"type": "string"},
+            "config": {"type": "object", "description": "cfg"},
+            "labels": {"type": "array", "items": {"type": "string"}},
+        }})
+
+    def test_call_goes_through_ha_mcp_and_drops_nulls(self) -> None:
+        from bridge.providers import ha_tools
+        out = ha_tools.execute_ha_tool("ha_config_set_script", {"script_id": "s", "config": {"sequence": []}, "labels": None})
+        self.assertEqual(out, {"success": True, "args": {"script_id": "s", "config": {"sequence": []}}})
+
+    def test_providers_get_config_tools_and_hint(self) -> None:
+        from bridge.providers.common import build_system_prompt
+        from bridge.providers.ha_tools import get_tool_definitions
+        names = [d["function"]["name"] for d in get_tool_definitions()]
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_config_set_script"])
+        with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            self.assertIn("ha_config_set_automation", build_system_prompt(None))
+
+    def test_unavailable_ha_mcp_means_no_tools_and_no_hint(self) -> None:
+        from bridge.providers.common import build_system_prompt
+        with mock.patch.object(self.m, "_client", None), mock.patch.object(self.m, "_get_client", return_value=None), \
+             mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            self.assertEqual(self.m.get_config_tool_definitions(), [])
+            self.assertNotIn("ha_config_set_automation", build_system_prompt(None))
+            self.assertIn("error", self.m.execute_config_tool("ha_config_set_script", {}))
+
+
 if __name__ == "__main__":
     unittest.main()

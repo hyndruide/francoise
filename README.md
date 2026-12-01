@@ -23,6 +23,8 @@ Grâce à son serveur **MCP natif (`ha-mcp`)** et à la connexion **Device Auth*
 
 > Les fournisseurs à clé API (Claude, Gemini, Groq, OpenRouter, Ollama, personnalisé) reçoivent l'historique de la discussion et pilotent la maison via les outils Home Assistant (`ha_get_state`, `ha_call_service`, `ha_search`).
 >
+> 🛠️ **Configuration de la maison** : ils peuvent aussi créer et modifier des automatisations, des scripts, des entrées (helpers) et des tableaux de bord, via les outils de `ha-mcp` (`ha_config_set_automation`, `ha_config_set_script`, `ha_config_set_helper`, `ha_config_set_dashboard`…). La suppression reste à faire dans l'interface de Home Assistant.
+>
 > 🌐 **Accès Internet** : ces fournisseurs peuvent aussi chercher sur le web (`web_search`) et lire une page (`web_fetch`) — actualités, prix, horaires, documentation… Claude utilise la recherche web native d'Anthropic (facturée ~10 $ / 1 000 recherches en plus des tokens) ; les autres passent par une recherche Bing intégrée à l'add-on, sans clé ni surcoût. Les adresses du réseau local sont bloquées pour `web_fetch`. Codex active sa recherche web (`--search`) si la CLI installée la propose. Les clés se saisissent dans **Paramètres → Fournisseur IA & Modèle** ou dans les options de l'add-on ; elles ne sont jamais renvoyées par l'API.
 
 ---

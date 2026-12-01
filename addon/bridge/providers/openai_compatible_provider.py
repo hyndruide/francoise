@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
 from bridge.providers.common import build_system_prompt, history_to_messages
-from bridge.providers.ha_tools import HA_TOOL_DEFINITIONS, execute_ha_tool
+from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 from bridge.providers.web_tools import WEB_TOOL_DEFINITIONS
 
 logger = logging.getLogger("chassitant.providers.openai_compatible")
@@ -320,6 +320,7 @@ class OpenAICompatibleProvider(BaseProvider):
         start_time = time.time()
         max_tool_rounds = 10  # safety limit for tool calls loop
         final_round = False  # last request: tools disabled, the model must answer
+        ha_tools_defs = get_tool_definitions()
 
         for round_idx in range(max_tool_rounds + 1):
             if round_idx == max_tool_rounds and not final_round:
@@ -334,7 +335,7 @@ class OpenAICompatibleProvider(BaseProvider):
                 "messages": messages,
                 "stream": True,
                 "stream_options": {"include_usage": True},
-                "tools": HA_TOOL_DEFINITIONS + WEB_TOOL_DEFINITIONS,
+                "tools": ha_tools_defs + WEB_TOOL_DEFINITIONS,
                 "tool_choice": "none" if final_round else "auto",
             }
 

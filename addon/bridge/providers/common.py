@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.ha_mcp_tools import get_config_tool_definitions
 from bridge.providers.ha_tools import get_ha_context_snippet
 
 # Older turns beyond this are dropped from what is sent to the model; the
@@ -24,6 +25,17 @@ TOOLS_HINT = (
 )
 
 
+CONFIG_TOOLS_HINT = (
+    "Tu peux aussi CONFIGURER Home Assistant toi-même, sans demander à l'utilisateur de le faire : "
+    "créer ou modifier des automatisations (ha_config_set_automation), des scripts (ha_config_set_script), "
+    "des entrées/helpers (ha_config_set_helper) et des tableaux de bord ou pages (ha_config_set_dashboard). "
+    "Quand on te demande de créer quelque chose, fais-le réellement avec ces outils puis confirme ce qui a été créé. "
+    "Ne prétends jamais que tu n'as pas les droits d'écriture. Pour modifier un élément existant, lis-le d'abord "
+    "(ha_config_get_automation, ha_config_get_script, ha_config_get_dashboard) et renvoie la configuration complète. "
+    "Supprimer un élément n'est pas possible avec tes outils : indique à l'utilisateur de le faire dans l'interface."
+)
+
+
 def build_system_prompt(pre_prompt: Optional[str]) -> str:
     """System prompt: user pre-prompt, then the pre-indexed HA inventory, then tool usage.
 
@@ -40,6 +52,8 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
             "Utilise directement ces entités pour répondre ou piloter la maison."
         )
     parts.append(TOOLS_HINT)
+    if get_config_tool_definitions():
+        parts.append(CONFIG_TOOLS_HINT)
     return "\n\n".join(parts)
 
 

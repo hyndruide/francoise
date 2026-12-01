@@ -16,7 +16,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
 from bridge.providers.common import build_system_prompt, history_to_messages
-from bridge.providers.ha_tools import HA_TOOL_DEFINITIONS, execute_ha_tool
+from bridge.providers.ha_mcp_tools import is_config_tool
+from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 
 logger = logging.getLogger("chassitant.providers.anthropic")
 
@@ -99,7 +100,7 @@ def _server_tool_events(content: List[Any], step_counter: int) -> Tuple[List[Dic
 def _claude_tools(model: str = DEFAULT_CLAUDE_MODEL) -> List[Dict[str, Any]]:
     """Home Assistant tools in Messages API format (from the shared OpenAI-style definitions) + web tools."""
     tools = []
-    for d in HA_TOOL_DEFINITIONS:
+    for d in get_tool_definitions():
         fn = d["function"]
         tools.append({
             "name": fn["name"],
@@ -125,6 +126,8 @@ def _valid_tool_input(name: str, args: Any) -> bool:
         )
     if name == "ha_search":
         return all(isinstance(args.get(k, ""), str) for k in ("domain", "query"))
+    if is_config_tool(name):
+        return True  # validated by ha-mcp itself, errors come back as tool results
     return False
 
 
