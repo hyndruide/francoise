@@ -116,20 +116,14 @@ _INVENTORY_CATEGORIES = ("weather", "climates", "temperatures", "energy_heating"
 
 @router.route("GET", "/api/inventory")
 def get_inventory(req: Request) -> Response:
-    inventory_path = Path("/data/ha_inventory.json")
-    if not inventory_path.is_file():
-        inventory_path = Path(__file__).resolve().parent.parent.parent / "ha_inventory.json"
-    if inventory_path.is_file():
-        try:
-            data = json.loads(inventory_path.read_text(encoding="utf-8"))
-            return HTTPStatus.OK, {
-                "success": True,
-                "inventory": data,
-                "counts": {k: len(data.get(k, [])) for k in _INVENTORY_CATEGORIES},
-                "scanned_at": data.get("scanned_at"),
-            }
-        except Exception as ex:
-            logger.debug("Error reading inventory file: %s", ex)
+    data = req.app.ha_indexer.load_cached_inventory()
+    if data:
+        return HTTPStatus.OK, {
+            "success": True,
+            "inventory": data,
+            "counts": {k: len(data.get(k, [])) for k in _INVENTORY_CATEGORIES},
+            "scanned_at": data.get("scanned_at"),
+        }
 
     res = req.app.ha_indexer.run_indexing()
     return HTTPStatus.OK, {

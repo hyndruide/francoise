@@ -1,0 +1,180 @@
+// @ts-check
+const { test: base, expect } = require('@playwright/test');
+
+/** Uncaught JS errors fail the test: they are invisible otherwise. */
+const test = base.extend({
+  page: async ({ page }, use) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    await use(page);
+    expect(errors, 'uncaught JS errors in the page').toEqual([]);
+  },
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  // App is ready once a conversation is selected and rendered.
+  await expect(page.locator('#drawer-content .conv-item.active')).toHaveCount(1);
+});
+
+async function newChat(page) {
+  const before = await page.locator('#drawer-content .conv-item').count();
+  await page.locator('#btn-new-chat').click();
+  await expect(page.locator('#drawer-content .conv-item')).toHaveCount(before + 1);
+}
+
+async function renameActive(page, title) {
+  page.once('dialog', (d) => d.accept(title));
+  await page.locator('#active-conv-title').click();
+  await expect(page.locator('#active-conv-title')).toHaveText(title);
+}
+
+test('loads and selects a conversation', async ({ page }) => {
+  await expect(page.locator('#drawer-content .conv-item.active')).toHaveCount(1);
+  await expect(page.locator('#btn-send')).toHaveText('➤');
+});
+
+test('sends a message and renders the streamed Markdown reply', async ({ page }) => {
+  await newChat(page);
+  await page.locator('#prompt-input').fill('Allume la cuisine');
+  await page.locator('#prompt-input').press('Enter');
+
+  const user = page.locator('#messages-list .message-row.user').last();
+  await expect(user).toContainText('Allume la cuisine');
+
+  const assistant = page.locator('#messages-list .message-row.assistant').last();
+  await expect(assistant.locator('strong', { hasText: 'Allume la cuisine' })).toBeVisible();
+  await expect(assistant.locator('pre code')).toContainText('light.cuisine');
+  await expect(page.locator('#btn-send')).toHaveText('➤'); // no longer "thinking"
+  await expect(page.locator('#prompt-input')).toHaveValue('');
+
+  // Persisted server-side: still there after a reload.
+  await page.reload();
+  await expect(page.locator('#messages-list .message-row')).toHaveCount(2);
+  await expect(page.locator('#messages-list .message-row.assistant pre code')).toContainText('light.cuisine');
+});
+
+test('a late response does not overwrite the newly selected conversation', async ({ page }) => {
+  await newChat(page);
+  await renameActive(page, 'Lente');
+  await newChat(page);
+  await renameActive(page, 'Rapide');
+
+  const slow = page.locator('#drawer-content .conv-item', { hasText: 'Lente' });
+  const fast = page.locator('#drawer-content .conv-item', { hasText: 'Rapide' });
+  const slowId = await slow.getAttribute('data-id');
+
+  // Delay only the load of the "Lente" conversation.
+  await page.route(`**/api/conversations/${slowId}`, async (route) => {
+    await new Promise((r) => setTimeout(r, 800));
+    await route.continue();
+  });
+
+  await slow.locator('.conv-item-left').click();
+  await fast.locator('.conv-item-left').click();
+  await expect(page.locator('#active-conv-title')).toHaveText('Rapide');
+  await page.waitForTimeout(1200); // let the slow response arrive
+  await expect(page.locator('#active-conv-title')).toHaveText('Rapide');
+});
+
+test('renames and deletes a conversation', async ({ page }) => {
+  await newChat(page);
+  await renameActive(page, 'Discussion à supprimer');
+  const item = page.locator('#drawer-content .conv-item', { hasText: 'Discussion à supprimer' });
+  await expect(item).toHaveCount(1);
+
+  page.once('dialog', (d) => d.accept());
+  await item.locator('.delete').click({ force: true });
+  await expect(item).toHaveCount(0);
+});
+
+test('filters conversations in the drawer', async ({ page }) => {
+  await newChat(page);
+  await renameActive(page, 'Zèbre unique');
+  await page.locator('#search-input').fill('zèbre');
+  await expect(page.locator('#drawer-content .conv-item')).toHaveCount(1);
+  await page.locator('#search-input').fill('aucun-resultat-xyz');
+  await expect(page.locator('#drawer-content .conv-item')).toHaveCount(0);
+  await expect(page.locator('#drawer-content')).toContainText('Aucune discussion trouvée');
+});
+
+test('settings: personality preview, save and persistence', async ({ page }) => {
+  await page.locator('#btn-open-settings').click();
+  await expect(page.locator('#settings-modal')).toHaveClass(/active/);
+  await page.locator('.modal-tab[data-tab="tab-model"]').click();
+  await expect(page.locator('#tab-model')).toHaveClass(/active/);
+
+  await page.locator('#select-personality').selectOption('marvin');
+  await expect(page.locator('#personality-preview')).toBeVisible();
+  await expect(page.locator('#personality-preview-title')).toContainText('Marvin');
+  await expect(page.locator('#input-pre-prompt')).toHaveValue(/Marvin/);
+
+  const saved = page.waitForRequest((r) => r.url().endsWith('/api/settings') && r.method() === 'POST');
+  await page.locator('#btn-save-settings').click();
+  const body = (await saved).postDataJSON();
+  expect(body.personality).toBe('marvin');
+  await expect(page.locator('#settings-modal')).not.toHaveClass(/active/);
+
+  await page.reload();
+  await page.locator('#btn-open-settings').click();
+  await page.locator('.modal-tab[data-tab="tab-model"]').click();
+  await expect(page.locator('#select-personality')).toHaveValue('marvin');
+});
+
+test('inventory tab shows counts and filters entities', async ({ page }) => {
+  await page.locator('#btn-open-inventory-drawer').click();
+  await expect(page.locator('#tab-inventory')).toHaveClass(/active/);
+  await expect(page.locator('#count-lights')).toHaveText('2');
+  await expect(page.locator('#count-covers')).toHaveText('1');
+  const table = page.locator('#inventory-table-container');
+  await expect(table).toContainText('light.cuisine');
+  await page.locator('#inventory-search').fill('bureau');
+  await expect(table).toContainText('light.bureau');
+  await expect(table).not.toContainText('light.cuisine');
+});
+
+test('effort toggle cycles through levels', async ({ page }) => {
+  const label = page.locator('#effort-toggle-text');
+  const first = await label.textContent();
+  await page.locator('#btn-effort-toggle').click();
+  await expect(label).not.toHaveText(first || '');
+});
+
+test('/usage command opens the provider tab instead of sending', async ({ page }) => {
+  const rows = await page.locator('#messages-list .message-row').count();
+  await page.locator('#prompt-input').fill('/usage');
+  await page.locator('#prompt-input').press('Enter');
+  await expect(page.locator('#settings-modal')).toHaveClass(/active/);
+  await expect(page.locator('#tab-model')).toHaveClass(/active/);
+  await expect(page.locator('#messages-list .message-row')).toHaveCount(rows);
+});
+
+test('MCP tab reconnects through the API', async ({ page }) => {
+  await page.locator('#btn-topbar-mcp').click();
+  await expect(page.locator('#tab-mcp')).toHaveClass(/active/);
+  await page.locator('#btn-connect-mcp').click();
+  await expect(page.locator('#mcp-feedback-banner')).toContainText('MCP configuré');
+});
+
+test.describe('mobile', () => {
+  test('drawer opens from the hamburger and closes on backdrop @mobile', async ({ page }) => {
+    await expect(page.locator('#drawer')).not.toHaveClass(/open/);
+    await page.locator('#btn-hamburger').click();
+    await expect(page.locator('#drawer')).toHaveClass(/open/);
+    const { width } = page.viewportSize() || { width: 400 };
+    await page.mouse.click(width - 10, 300); // backdrop area, right of the drawer
+    await expect(page.locator('#drawer')).not.toHaveClass(/open/);
+  });
+
+  test('quick chips open the matching settings tab @mobile', async ({ page }) => {
+    await page.locator('#chip-inventory').click();
+    await expect(page.locator('#settings-modal')).toHaveClass(/active/);
+    await expect(page.locator('#tab-inventory')).toHaveClass(/active/);
+    await page.locator('#btn-close-modal').click();
+
+    await page.locator('#chip-settings').click();
+    await expect(page.locator('#settings-modal')).toHaveClass(/active/);
+    await expect(page.locator('.tab-pane.active')).toHaveCount(1);
+    await expect(page.locator('#tab-model')).toHaveClass(/active/);
+  });
+});

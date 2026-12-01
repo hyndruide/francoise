@@ -9,12 +9,13 @@ real Home Assistant instance.
 import http.client
 import json
 import shutil
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from bridge.agy_client import AgyClient
@@ -22,32 +23,8 @@ from bridge.auth_manager import AuthManager
 from bridge.conversation_store import ConversationStore
 from bridge.server import ChassitantBridgeServer, ChassitantRequestHandler
 
-
-class FakeProvider:
-    """Minimal stand-in for a BaseProvider that answers instantly."""
-
-    provider_id = "fake"
-    display_name = "Fake Provider"
-
-    def __init__(self, reply: str = "Bonjour depuis le faux provider") -> None:
-        self.reply = reply
-        self.calls: List[Dict[str, Any]] = []
-
-    def check_auth(self, timeout: int = 15) -> Tuple[bool, str]:
-        return True, "Authentification active (fake)."
-
-    def list_models(self) -> List[Dict[str, str]]:
-        return [{"id": "fake-model", "name": "Fake Model"}]
-
-    def get_quota_status(self) -> Dict[str, Any]:
-        return {"provider": self.provider_id}
-
-    def process_stream(self, prompt: str, **kwargs: Any) -> Iterator[Dict[str, Any]]:
-        self.calls.append({"prompt": prompt, **kwargs})
-        half = len(self.reply) // 2
-        yield {"type": "text_delta", "delta": self.reply[:half]}
-        yield {"type": "text_delta", "delta": self.reply[half:]}
-        yield {"type": "done", "response": self.reply, "usage": {"total_tokens": 42}}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import FAKE_INVENTORY, FakeProvider, fake_indexer, fake_mcp_manager, fake_provider_factory
 
 
 # Every API route: (method, path template). "{id}" is replaced by a conversation id.
@@ -108,22 +85,9 @@ class ApiContractTestCase(unittest.TestCase):
             cls.auth_mgr = AuthManager(config_dir=cls.tmp)
         cls.token = cls.auth_mgr.get_api_key()
         cls.provider = FakeProvider()
-        cls.mcp = mock.Mock()
-        cls.mcp.list_mcp_servers.return_value = [{"name": "homeassistant"}]
-        cls.mcp.auto_configure_homeassistant_mcp.return_value = (True, "MCP configuré")
-        cls.indexer = mock.Mock()
-        cls.indexer.run_indexing.return_value = {
-            "success": True,
-            "data": {"lights": []},
-            "counts": {"lights": 0},
-            "scanned_at": "2026-12-01T00:00:00",
-        }
-        cls.factory = mock.Mock()
-        cls.factory.get_active_provider.return_value = cls.provider
-        cls.factory.get_active_provider_id.return_value = cls.provider.provider_id
-        cls.factory.list_providers.return_value = [{"id": "fake"}]
-        cls.factory.get_all_quotas.return_value = {}
-        cls.factory.set_active_provider.return_value = True
+        cls.mcp = fake_mcp_manager()
+        cls.indexer = fake_indexer()
+        cls.factory = fake_provider_factory(cls.provider)
 
         cls.server = ChassitantBridgeServer(
             ("127.0.0.1", cls.port),
@@ -360,13 +324,12 @@ class TestMiscApi(ApiContractTestCase):
         self.mcp.auto_configure_homeassistant_mcp.assert_called_with(custom_token="t", custom_url="http://ha")
 
     def test_inventory_endpoints(self) -> None:
-        with mock.patch("pathlib.Path.is_file", return_value=False):
-            status, data, _ = self.call("GET", "/api/inventory")
+        status, data, _ = self.call("GET", "/api/inventory")
         self.assertEqual(status, 200)
-        self.assertEqual(data["counts"], {"lights": 0})
+        self.assertEqual(data["counts"]["lights"], len(FAKE_INVENTORY["lights"]))
         status, data, _ = self.call("POST", "/api/inventory/scan", {})
         self.assertEqual(status, 200)
-        self.assertEqual(data["scanned_at"], "2026-12-01T00:00:00")
+        self.assertEqual(data["scanned_at"], FAKE_INVENTORY["scanned_at"])
 
     def test_auth_endpoints(self) -> None:
         status, data, _ = self.call("GET", "/api/auth/status")
