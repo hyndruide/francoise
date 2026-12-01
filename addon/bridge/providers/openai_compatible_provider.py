@@ -47,6 +47,11 @@ DEFAULT_MODELS: Dict[str, List[Dict[str, str]]] = {
 
 _MODELS_CACHE_TTL = 600.0
 
+FINAL_ANSWER_NUDGE = (
+    "Réponds maintenant à la question avec les informations déjà récupérées, "
+    "sans appeler d'autre outil. Si une information manque, dis-le."
+)
+
 # Gemini models that cannot serve chat/completions (generateContent): Live API
 # (WebSocket bidiGenerateContent only), audio, TTS, image generation, embeddings.
 _GEMINI_NON_CHAT_MARKERS = ("live", "native-audio", "tts", "image", "embedding")
@@ -312,9 +317,13 @@ class OpenAICompatibleProvider(BaseProvider):
         step_counter = 0
         last_usage: Dict[str, Any] = {}
         start_time = time.time()
-        max_tool_rounds = 5  # safety limit for tool calls loop
+        max_tool_rounds = 10  # safety limit for tool calls loop
+        final_round = False  # last request: tools disabled, the model must answer
 
-        for round_idx in range(max_tool_rounds):
+        for round_idx in range(max_tool_rounds + 1):
+            if round_idx == max_tool_rounds and not final_round:
+                final_round = True
+                messages.append({"role": "user", "content": FINAL_ANSWER_NUDGE})
             if cancel_event and getattr(cancel_event, "is_set", lambda: False)():
                 yield {"type": "cancelled", "message": "Génération interrompue par l'utilisateur"}
                 return
@@ -325,7 +334,7 @@ class OpenAICompatibleProvider(BaseProvider):
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "tools": HA_TOOL_DEFINITIONS,
-                "tool_choice": "auto",
+                "tool_choice": "none" if final_round else "auto",
             }
 
             headers = {
@@ -406,9 +415,17 @@ class OpenAICompatibleProvider(BaseProvider):
                 yield {"type": "error", "error": f"Erreur de communication : {ex}"}
                 return
 
-            # If no tool calls were requested, we are done!
+            if final_round:
+                break  # tool calls are ignored here, whatever the model sent
+
             if not tool_calls_accumulator:
-                break
+                if turn_text_delta.strip() or step_counter == 0:
+                    break
+                # Tools ran but the model ended without a word: ask once for the answer.
+                logger.warning("%s returned no text after %d tool call(s), asking for an answer", self.display_name, step_counter)
+                final_round = True
+                messages.append({"role": "user", "content": FINAL_ANSWER_NUDGE})
+                continue
 
             # Execute the tool calls against Home Assistant
             assistant_msg: Dict[str, Any] = {

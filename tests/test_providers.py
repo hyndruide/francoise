@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge.auth_manager import AuthManager  # noqa: E402
 from bridge.conversation_store import ConversationStore  # noqa: E402
 from bridge.providers.common import conversation_history, history_to_messages  # noqa: E402
-from bridge.providers.openai_compatible_provider import OpenAICompatibleProvider  # noqa: E402
+from bridge.providers.openai_compatible_provider import FINAL_ANSWER_NUDGE, OpenAICompatibleProvider  # noqa: E402
 from bridge.turn_manager import TurnManager  # noqa: E402
 
 try:
@@ -239,6 +239,30 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         self.assertEqual(len({c["id"] for c in calls}), 3)
         self.assertEqual(calls[0]["extra_content"], sig)
         self.assertEqual(json.loads(calls[2]["function"]["arguments"]), {"entity_id": "light.c"})
+
+    def test_tool_round_limit_ends_with_a_forced_answer(self) -> None:
+        """Regression: after the last tool round the turn ended with no text at all."""
+        p = "bridge.providers.openai_compatible_provider"
+        self.backend.responses += [openai_tool_calls([("c1", "ha_search", {"query": "x"})])] * 10 + [openai_text("Voilà.")]
+        with mock.patch(p + ".execute_ha_tool", return_value={}):
+            events = self.run_stream()
+        last = self.backend.requests[-1]["body"]
+        self.assertEqual(len(self.backend.requests), 11)
+        self.assertEqual(last["tool_choice"], "none")
+        self.assertEqual(last["messages"][-1], {"role": "user", "content": FINAL_ANSWER_NUDGE})
+        self.assertEqual(events[-1]["response"], "Voilà.")
+
+    def test_empty_answer_after_tools_asks_once_more(self) -> None:
+        self.backend.responses += [
+            openai_tool_calls([("c1", "ha_get_state", {"entity_id": "light.a"})]),
+            openai_text(""),
+            openai_text("La lumière est allumée."),
+        ]
+        with mock.patch("bridge.providers.openai_compatible_provider.execute_ha_tool", return_value={"state": "on"}):
+            events = self.run_stream()
+        self.assertEqual(len(self.backend.requests), 3)
+        self.assertEqual(self.backend.requests[2]["body"]["tool_choice"], "none")
+        self.assertEqual(events[-1]["response"], "La lumière est allumée.")
 
     def test_gemini_live_model_falls_back_to_chat_model(self) -> None:
         self.provider._provider_id = "gemini"
