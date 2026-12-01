@@ -1,0 +1,11 @@
+{
+  "name": "francoise-e2e",
+  "private": true,
+  "description": "Playwright end-to-end tests for the Françoise web UI (run against a fake bridge).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

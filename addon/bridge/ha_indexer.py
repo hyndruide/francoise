@@ -311,6 +311,20 @@ class HaIndexer:
 
         return "\n".join(lines)
 
+    def load_cached_inventory(self) -> Optional[Dict[str, Any]]:
+        """Return the last inventory written by run_indexing(), or None."""
+        candidates = [
+            Path("/data/ha_inventory.json"),
+            Path(__file__).resolve().parent.parent / "ha_inventory.json",
+        ]
+        for path in candidates:
+            try:
+                if path.is_file():
+                    return json.loads(path.read_text(encoding="utf-8"))
+            except Exception as ex:
+                logger.debug("Error reading inventory file %s: %s", path, ex)
+        return None
+
     def run_indexing(
         self,
         work_dir: Optional[str] = None,

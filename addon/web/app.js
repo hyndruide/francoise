@@ -470,8 +470,10 @@
           await selectConversation(state.conversations[0].id);
         }
       } else {
-        // Create an initial conversation automatically
-        await createNewConversation('Nouvelle conversation', false);
+        // Create an initial conversation automatically and make it the active one,
+        // otherwise the first message would create a second conversation.
+        const initial = await createNewConversation('Nouvelle conversation', false);
+        if (initial) await selectConversation(initial.id);
       }
     } catch (err) {
       console.error('Error loading conversations:', err);
@@ -559,6 +561,9 @@
 
     try {
       const data = await apiCall(`/api/conversations/${convId}`);
+      // Another conversation was selected while this one was loading: a late
+      // response must not overwrite the view (messages would go to the wrong thread).
+      if (state.activeConvId !== convId) return;
       state.activeConversation = data.conversation;
       updateChatView();
 
@@ -2206,6 +2211,11 @@
     }
     updatePersonalityPreview(currentPersonality);
 
+    // An unknown tab id would deactivate every pane and show an empty modal.
+    if (activeTabId && !document.getElementById(activeTabId)) {
+      console.warn('openSettings: unknown tab', activeTabId);
+      activeTabId = null;
+    }
     if (activeTabId) {
       const tabs = el.settingsModal.querySelectorAll('.modal-tab');
       tabs.forEach((t) => t.classList.remove('active'));
@@ -2736,12 +2746,12 @@
     }
     if (el.chipInventory) {
       el.chipInventory.addEventListener('click', () => {
-        openInventory();
+        openSettings('tab-inventory');
       });
     }
     if (el.chipSettings) {
       el.chipSettings.addEventListener('click', () => {
-        openSettings('tab-general');
+        openSettings('tab-model');
       });
     }
 
