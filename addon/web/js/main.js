@@ -1,0 +1,61 @@
+/**
+ * Entry point: configures Markdown rendering and boots the app.
+ */
+
+import { apiCall } from './api.js';
+import { loadConversations } from './conversations.js';
+import { initDrawer } from './drawer.js';
+import { initEventListeners } from './events.js';
+import { loadProviderQuotas, loadRtkStatus } from './quota.js';
+import { initSettingsModal, loadProviders } from './settings.js';
+import { state } from './state.js';
+import { loadMcpServers, refreshAuthStatus, updateModelBadges } from './status.js';
+
+// Configure marked if available
+if (window.marked) {
+  window.marked.setOptions({
+    breaks: true,
+    gfm: true,
+  });
+}
+
+// ==========================================================================
+// Initialization
+// ==========================================================================
+async function init() {
+  initDrawer();
+  initSettingsModal();
+  initEventListeners();
+  updateModelBadges();
+  loadProviders();
+  loadProviderQuotas();
+  loadRtkStatus();
+
+  try {
+    const serverSettings = await apiCall('/api/settings');
+    if (serverSettings) {
+      if (serverSettings.pre_prompt !== undefined && !localStorage.getItem('chassitant_pre_prompt')) {
+        state.settings.prePrompt = serverSettings.pre_prompt;
+      }
+      if (serverSettings.personality && !localStorage.getItem('chassitant_personality')) {
+        state.settings.personality = serverSettings.personality;
+      }
+      if (serverSettings.mcp_mode && !localStorage.getItem('chassitant_mcp_mode')) {
+        state.settings.mcpMode = serverSettings.mcp_mode;
+      }
+    }
+  } catch (e) {
+    // Optional settings fetch
+  }
+
+  await loadConversations();
+  refreshAuthStatus();
+  loadMcpServers();
+}
+
+// Start app when DOM is ready
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
