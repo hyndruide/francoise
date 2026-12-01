@@ -104,13 +104,16 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.end_headers()
 
+    @staticmethod
+    def is_trusted_client(client_ip: str) -> bool:
+        """Loopback and the Supervisor internal network (hassio, 172.30.32.0/23:
+        Ingress proxy and Home Assistant Core) are trusted. The default Docker
+        bridge (172.17.0.0/16) is not."""
+        return client_ip in ("127.0.0.1", "::1", "localhost") or client_ip.startswith(("172.30.32.", "172.30.33."))
+
     def check_authorization(self) -> bool:
         """Validate Bearer token with local access exemption."""
-        client_ip = self.client_address[0]
-        # Loopback and the Supervisor internal network (hassio, 172.30.32.0/23:
-        # Ingress proxy and Home Assistant Core) are trusted. The default Docker
-        # bridge (172.17.0.0/16) is not.
-        is_local = client_ip in ("127.0.0.1", "::1", "localhost") or client_ip.startswith(("172.30.32.", "172.30.33."))
+        is_local = self.is_trusted_client(self.client_address[0])
 
         auth_header = self.headers.get("Authorization", "")
         token = None
@@ -209,6 +212,9 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
                     break
         finally:
             turn.unsubscribe(q)
+            # The SSE body has no Content-Length: it must be terminated by closing
+            # the connection, otherwise HTTP/1.1 clients wait for more data.
+            self.close_connection = True
 
     def serve_static(self, rel_path: str) -> bool:
         """Serve static files for the Ingress web UI."""
@@ -221,7 +227,7 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         rel_path = rel_path.lstrip("/")
 
         clean_path = (web_dir / rel_path).resolve()
-        if not clean_path.is_file() or not str(clean_path).startswith(str(web_dir.resolve())):
+        if not clean_path.is_file() or not clean_path.is_relative_to(web_dir.resolve()):
             # If not found directly, try index.html for SPA routing
             clean_path = (web_dir / "index.html").resolve()
             if not clean_path.is_file():
