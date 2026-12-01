@@ -37,6 +37,7 @@ RETRY_AFTER = 60.0  # after a failed start, retry in the background no sooner th
 
 # Exposed ha-mcp tools, in a fixed order (stable prompt prefix for caching),
 # with the description sent to the model.
+# Tools in the default "eco" profile.
 CONFIG_TOOLS: Dict[str, str] = {
     "ha_config_get_automation": "Lit la configuration complète d'une automatisation existante (identifier = entity_id ou id).",
     "ha_config_set_automation": (
@@ -64,6 +65,24 @@ CONFIG_TOOLS: Dict[str, str] = {
         "complète modifiée. config = {\"views\": [{\"title\": ..., \"path\": ..., \"cards\": [...]}]}."
     ),
 }
+
+# Extra tools in "full" mode (UI setting "Profil d'outils MCP"): deletions,
+# templates, Lovelace docs, deep search. About 2-3k more tokens per request.
+FULL_EXTRA_TOOLS: Dict[str, str] = {
+    "ha_config_remove_automation": "Supprime définitivement une automatisation (identifier). Demande confirmation à l'utilisateur avant.",
+    "ha_config_remove_script": "Supprime définitivement un script (script_id). Demande confirmation à l'utilisateur avant.",
+    "ha_config_remove_helper": "Supprime définitivement une entrée (helper_type + helper_id). Demande confirmation à l'utilisateur avant.",
+    "ha_config_delete_dashboard": "Supprime définitivement un tableau de bord (url_path). Demande confirmation à l'utilisateur avant.",
+    "ha_config_update_dashboard_metadata": "Change le titre, l'icône ou la visibilité dans la barre latérale d'un tableau de bord.",
+    "ha_eval_template": "Évalue un template Jinja2 Home Assistant (pour tester un template avant de l'utiliser).",
+    "ha_get_card_types": "Liste les types de cartes Lovelace disponibles.",
+    "ha_get_card_documentation": "Documentation d'un type de carte Lovelace (card_type, ex. 'tile', 'grid').",
+    "ha_get_dashboard_guide": "Guide complet de construction des tableaux de bord (vues, sections, cartes, pièges).",
+    "ha_deep_search": "Recherche approfondie dans les entités, zones, automatisations et scripts (contenu compris).",
+    "ha_get_logbook": "Historique des événements (journal) d'une entité ou de la maison sur une période.",
+}
+
+MODES = ("eco", "full")
 
 _DROP_KEYS = {"default", "title", "additionalProperties", "examples", "$schema"}
 
@@ -227,11 +246,39 @@ class McpStdioClient:
 
 # --------------------------------------------------------------------------- #
 _client: Optional[McpStdioClient] = None
-_definitions: Optional[List[Dict[str, Any]]] = None
+_server_tools: Optional[List[Dict[str, Any]]] = None  # tools/list of the running ha-mcp
+_defs_cache: Dict[str, List[Dict[str, Any]]] = {}  # mode -> definitions (stable for caching)
+_mode: Optional[str] = None
 _defs_lock = threading.Lock()
 _last_failure = 0.0
 _loader: Optional[threading.Thread] = None
 _loaded = threading.Event()
+
+
+def _read_mode_from_config() -> str:
+    for path in ("/data/chassitant_config.json", os.path.expanduser("~/chassitant_config.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                mode = str(json.load(f).get("mcp_mode", "eco")).strip().lower()
+            return mode if mode in MODES else "eco"
+        except (OSError, ValueError, AttributeError):
+            continue
+    return "eco"
+
+
+def get_mode() -> str:
+    """Tool profile from the UI setting ("eco" by default)."""
+    global _mode
+    if _mode is None:
+        _mode = _read_mode_from_config()
+    return _mode
+
+
+def set_mode(mode: str) -> None:
+    """Apply a new tool profile right away (next chat turn), no restart needed."""
+    global _mode
+    _mode = "full" if str(mode).strip().lower() == "full" else "eco"
+    logger.info("ha-mcp tool profile for the API-key providers: %s", _mode)
 
 
 def _ha_mcp_command() -> Optional[List[str]]:
@@ -257,6 +304,9 @@ def _get_client() -> Optional[McpStdioClient]:
         "HOMEASSISTANT_TOKEN": token,
         "ENABLE_MANDATORY_BPS": "false",
         "ENABLE_STRICT_MANDATORY_BPS": "false",
+        # The tool selection is done here per profile, not by the agy eco list
+        # (which would hide the helper tools).
+        "DISABLED_TOOLS": "ha_get_overview,ha_get_automation_traces,ha_get_camera_image",
         # FastMCP: skip the PyPI update check and the banner at startup.
         "FASTMCP_CHECK_FOR_UPDATES": "off",
         "FASTMCP_SHOW_CLI_BANNER": "false",
@@ -265,11 +315,15 @@ def _get_client() -> Optional[McpStdioClient]:
     return _client
 
 
-def build_definitions(server_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def tools_for_mode(mode: str) -> Dict[str, str]:
+    return {**CONFIG_TOOLS, **FULL_EXTRA_TOOLS} if mode == "full" else dict(CONFIG_TOOLS)
+
+
+def build_definitions(server_tools: List[Dict[str, Any]], mode: str = "eco") -> List[Dict[str, Any]]:
     """OpenAI-style function definitions for the curated tools ha-mcp actually serves."""
     by_name = {t.get("name"): t for t in server_tools}
     defs = []
-    for name, description in CONFIG_TOOLS.items():
+    for name, description in tools_for_mode(mode).items():
         tool = by_name.get(name)
         if not tool:
             continue
@@ -282,21 +336,22 @@ def build_definitions(server_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]
 
 def _load_definitions() -> None:
     """Start ha-mcp and read its tools (runs in a background thread)."""
-    global _definitions, _last_failure
+    global _server_tools, _last_failure
     try:
         client = _get_client()
         if client is None:
             return
         try:
-            defs = build_definitions(client.list_tools())
+            server_tools = client.list_tools()
         except Exception as err:
             client.close()
             tail = " | ".join(client.stderr_tail) or "aucune sortie d'erreur"
             logger.warning("ha-mcp tools unavailable: %s (ha-mcp: %s)", err, tail)
             _last_failure = time.time()
             return
-        logger.info("ha-mcp configuration tools enabled: %s", ", ".join(d["function"]["name"] for d in defs))
-        _definitions = defs
+        _server_tools = server_tools
+        defs = get_config_tool_definitions()
+        logger.info("ha-mcp configuration tools enabled (%s): %s", get_mode(), ", ".join(d["function"]["name"] for d in defs))
     finally:
         _loaded.set()
 
@@ -306,7 +361,7 @@ def _start_loading() -> threading.Event:
     global _loaded, _loader
     with _defs_lock:
         running = _loader is not None and _loader.is_alive()
-        if not running and _definitions is None and time.time() - _last_failure >= RETRY_AFTER:
+        if not running and _server_tools is None and time.time() - _last_failure >= RETRY_AFTER:
             _loaded = threading.Event()
             _loader = threading.Thread(target=_load_definitions, daemon=True, name="ha-mcp-loader")
             _loader.start()
@@ -319,16 +374,21 @@ def get_config_tool_definitions(wait: float = 0.0) -> List[Dict[str, Any]]:
     Never blocks longer than ``wait`` seconds: a slow ha-mcp start must not hold
     up a chat turn. Once loaded, the list is cached for the process lifetime.
     """
-    if _definitions is not None:
-        return _definitions
-    event = _start_loading()
-    if wait > 0:
-        event.wait(wait)
-    return _definitions or []
+    if _server_tools is None:
+        event = _start_loading()
+        if wait > 0:
+            event.wait(wait)
+        if _server_tools is None:
+            return []
+    mode = get_mode()
+    if mode not in _defs_cache:
+        _defs_cache[mode] = build_definitions(_server_tools, mode)
+    return _defs_cache[mode]
 
 
 def is_config_tool(name: str) -> bool:
-    return name in CONFIG_TOOLS
+    """A curated ha-mcp tool of either profile (routing). Profile checks happen at execution."""
+    return name in CONFIG_TOOLS or name in FULL_EXTRA_TOOLS
 
 
 def _parse_result(result: Dict[str, Any]) -> Any:
@@ -350,6 +410,8 @@ def _parse_result(result: Dict[str, Any]) -> Any:
 
 
 def execute_config_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    if name not in tools_for_mode(get_mode()):
+        return {"error": f"{name} n'est disponible qu'en mode Complet (Paramètres → Profil d'outils MCP)."}
     client = _get_client()
     if client is None:
         return {"error": "ha-mcp indisponible (binaire ou jeton Home Assistant manquant)."}

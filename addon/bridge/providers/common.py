@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
-from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions
+from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
 
 # Older turns beyond this are dropped from what is sent to the model; the
@@ -31,8 +31,15 @@ CONFIG_TOOLS_HINT = (
     "des entrées/helpers (ha_config_set_helper) et des tableaux de bord ou pages (ha_config_set_dashboard). "
     "Quand on te demande de créer quelque chose, fais-le réellement avec ces outils puis confirme ce qui a été créé. "
     "Ne prétends jamais que tu n'as pas les droits d'écriture. Pour modifier un élément existant, lis-le d'abord "
-    "(ha_config_get_automation, ha_config_get_script, ha_config_get_dashboard) et renvoie la configuration complète. "
-    "Supprimer un élément n'est pas possible avec tes outils : indique à l'utilisateur de le faire dans l'interface."
+    "(ha_config_get_automation, ha_config_get_script, ha_config_get_dashboard) et renvoie la configuration complète."
+)
+ECO_DELETE_HINT = (
+    "Supprimer un élément n'est pas possible avec tes outils actuels : indique à l'utilisateur de le faire dans "
+    "l'interface, ou d'activer le mode Complet (Paramètres → Profil d'outils MCP)."
+)
+FULL_DELETE_HINT = (
+    "Tu peux aussi supprimer des automatisations, scripts, entrées et tableaux de bord : demande TOUJOURS "
+    "une confirmation explicite à l'utilisateur avant une suppression."
 )
 
 
@@ -53,7 +60,7 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
         )
     parts.append(TOOLS_HINT)
     if get_config_tool_definitions(wait=TURN_WAIT):
-        parts.append(CONFIG_TOOLS_HINT)
+        parts.append(CONFIG_TOOLS_HINT + " " + (FULL_DELETE_HINT if get_mode() == "full" else ECO_DELETE_HINT))
     return "\n\n".join(parts)
 
 
