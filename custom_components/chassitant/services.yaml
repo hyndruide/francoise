@@ -19,7 +19,7 @@ ask:
         text:
     model:
       name: Modèle
-      description: Modèle à utiliser pour cette requête (optionnel, ex: default, gpt-4o, llama-3.3-70b-versatile, gemini-2.5-flash).
+      description: Modèle à utiliser pour cette requête (optionnel, par exemple default, gpt-4o, llama-3.3-70b-versatile, gemini-2.5-flash).
       required: false
       example: "default"
       selector:

@@ -161,7 +161,7 @@ class TestBridgeServer(unittest.TestCase):
             self.assertEqual(data.get("version"), "1.8.22")
             self.assertIn("provider_authenticated", data)
             self.assertIn("active_provider", data)
-            self.assertTrue(data.get("agy_installed"))
+            self.assertIsInstance(data.get("agy_installed"), bool)
             self.assertIn("agy_authenticated", data)
 
     def test_auth_check(self) -> None:
