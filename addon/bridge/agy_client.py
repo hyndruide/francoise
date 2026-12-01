@@ -13,6 +13,14 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 logger = logging.getLogger("chassitant.agy")
 
 
+
+def _is_readable_file(path: "Path") -> bool:
+    """Path.is_file() that treats unreadable parents (e.g. /root as non-root) as absent."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
 class AgyClient:
     """Interface to interact with the local Antigravity CLI (agy)."""
 
@@ -101,7 +109,7 @@ class AgyClient:
             Path("/data/.gemini/antigravity-cli/antigravity-oauth-token"),
         ]
         for p in token_candidates:
-            if p.is_file():
+            if _is_readable_file(p):
                 try:
                     with open(p, "r", encoding="utf-8") as f:
                         data = json.load(f)
