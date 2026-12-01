@@ -406,6 +406,7 @@ class TurnManager:
         timeout: int = 300,
         pre_prompt: Optional[str] = None,
         provider: Optional[Any] = None,
+        skip_permissions: bool = True,
     ) -> ActiveTurn:
         """Start a new background turn for a conversation."""
         with self._lock:
@@ -419,7 +420,7 @@ class TurnManager:
         active_prov = provider or agy_client
         thread = threading.Thread(
             target=self._run_worker,
-            args=(turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt),
+            args=(turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt, skip_permissions),
             daemon=True,
             name=f"TurnWorker-{conv_id[:8]}",
         )
@@ -437,6 +438,7 @@ class TurnManager:
         effort: Optional[str],
         timeout: int,
         pre_prompt: Optional[str] = None,
+        skip_permissions: bool = True,
     ) -> None:
         """Worker thread executing the turn via provider stream."""
         conv = conv_store.get_conversation(conv_id)
@@ -475,7 +477,7 @@ class TurnManager:
                     conversation_id=target_agy_id,
                     model=model,
                     effort=effort,
-                    dangerously_skip_permissions=True,
+                    dangerously_skip_permissions=skip_permissions,
                     timeout=timeout,
                     on_proc_started=turn.set_process,
                     cancel_event=turn._cancelled,

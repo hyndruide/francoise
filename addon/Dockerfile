@@ -29,11 +29,14 @@ RUN ARCH="$(uname -m)" && \
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
     && if [ -f /root/.local/bin/agy ]; then cp /root/.local/bin/agy /usr/local/bin/agy; fi \
     && if [ -f /root/bin/agy ]; then cp /root/bin/agy /usr/local/bin/agy; fi \
-    && chmod +x /usr/local/bin/agy || true
+    && chmod +x /usr/local/bin/agy \
+    && test -x /usr/local/bin/agy || { echo "ERROR: agy (default provider) failed to install" >&2; exit 1; }
 
 # Install OpenAI Codex CLI
-RUN curl -fsSL https://releases.openai.com/codex/install.sh | BIN_DIR=/usr/local/bin CODEX_HOME=/root/.codex sh || true \
-    && chmod +x /usr/local/bin/codex || true
+# Optional provider: the build continues without it, but says so explicitly.
+RUN (curl -fsSL https://releases.openai.com/codex/install.sh | BIN_DIR=/usr/local/bin CODEX_HOME=/root/.codex sh \
+        && chmod +x /usr/local/bin/codex) \
+    || echo "WARNING: codex CLI not installed; the 'codex' provider will be unavailable" >&2
 
 # Install RTK (Rust Token Killer) for terminal output compression and token optimization
 RUN ARCH="$(uname -m)" && \
@@ -42,7 +45,8 @@ RUN ARCH="$(uname -m)" && \
     elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
         curl -fsSL https://github.com/rtk-ai/rtk/releases/latest/download/rtk-aarch64-unknown-linux-musl.tar.gz | tar -xz -C /usr/local/bin rtk; \
     fi && \
-    chmod +x /usr/local/bin/rtk || true
+    chmod +x /usr/local/bin/rtk \
+    || echo "WARNING: rtk not installed; output compression disabled" >&2
 
 # Install ha-mcp (Home Assistant MCP Server)
 RUN pip3 install --no-cache-dir --break-system-packages ha-mcp
@@ -55,10 +59,9 @@ COPY bridge/ /app/bridge/
 COPY web/ /app/web/
 COPY run.sh /app/run.sh
 COPY onboarding.sh /app/onboarding.sh
-COPY GEMINI.md /app/GEMINI.md
+COPY AGENTS.md /app/GEMINI.md
 COPY AGENTS.md /app/AGENTS.md
 COPY RTK.md /app/RTK.md
-COPY HA_CONTEXT.md /app/HA_CONTEXT.md
 COPY .agents/ /app/.agents/
 
 RUN chmod +x /app/run.sh /app/onboarding.sh

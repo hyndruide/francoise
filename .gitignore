@@ -29,3 +29,7 @@ home-assistant.log
 .vscode/
 .idea/
 *.swp
+
+# Generated at runtime (personal home inventory / chat history)
+HA_CONTEXT.md
+conversations.json

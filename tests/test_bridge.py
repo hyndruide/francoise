@@ -1,6 +1,7 @@
 """Unit and integration tests for Chassitant Bridge."""
 
 import json
+import shutil
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from urllib.error import HTTPError
 
 from bridge.agy_client import AgyClient
 from bridge.auth_manager import AuthManager
+from bridge.conversation_store import ConversationStore
 from bridge.server import ChassitantBridgeServer
 
 
@@ -58,6 +60,24 @@ class TestAuthManager(unittest.TestCase):
         self.assertEqual(mgr.get_pre_prompt(), "")
         self.assertEqual(mgr.get_personality(), "none")
 
+    def test_skip_permissions_follows_config(self) -> None:
+        mgr = AuthManager(config_dir=self.test_dir)
+        with mock.patch.object(AuthManager, "_read_addon_options", return_value={}):
+            self.assertTrue(mgr.get_skip_permissions())
+            mgr._config["dangerously_skip_permissions"] = False
+            self.assertFalse(mgr.get_skip_permissions())
+        with mock.patch.object(AuthManager, "_read_addon_options", return_value={"dangerously_skip_permissions": True}):
+            self.assertTrue(mgr.get_skip_permissions())
+
+    def test_codex_bypass_flag_respects_option(self) -> None:
+        from bridge.providers.codex_provider import CodexProvider
+        allowed = {"value": True}
+        prov = CodexProvider(binary_path="/nonexistent/codex", skip_permissions=lambda: allowed["value"])
+        prov._cached_flags = ["--dangerously-bypass-approvals-and-sandbox", "--ephemeral"]
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", prov.get_exec_flags())
+        allowed["value"] = False
+        self.assertEqual(prov.get_exec_flags(), ["--ephemeral"])
+
     def test_personalities_catalog(self) -> None:
         from bridge.auth_manager import get_personalities, PERSONALITIES
         personalities = get_personalities()
@@ -92,7 +112,12 @@ class TestBridgeServer(unittest.TestCase):
         cls.token = cls.auth_mgr.get_api_key()
         cls.agy_cli = AgyClient()
         cls.port = 18099
-        cls.server = ChassitantBridgeServer(("127.0.0.1", cls.port), cls.auth_mgr, cls.agy_cli)
+        cls.server = ChassitantBridgeServer(
+            ("127.0.0.1", cls.port),
+            cls.auth_mgr,
+            cls.agy_cli,
+            conv_store=ConversationStore(data_dir=cls.test_dir),
+        )
 
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -102,11 +127,19 @@ class TestBridgeServer(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
-        config_file = cls.test_dir / "chassitant_config.json"
-        if config_file.exists():
-            config_file.unlink()
-        if cls.test_dir.exists():
-            cls.test_dir.rmdir()
+        shutil.rmtree(cls.test_dir, ignore_errors=True)
+
+    def test_terminal_blocked_on_bridge_port(self) -> None:
+        """The ttyd terminal must not be reachable through the published bridge port."""
+        self.server.is_ingress = False
+        try:
+            url = f"http://127.0.0.1:{self.port}/terminal/"
+            req = request.Request(url, headers={"Authorization": f"Bearer {self.token}"})
+            with self.assertRaises(HTTPError) as ctx:
+                request.urlopen(req)
+            self.assertEqual(ctx.exception.code, HTTPStatus.NOT_FOUND)
+        finally:
+            self.server.is_ingress = True
 
     def test_status_local_exemption(self) -> None:
         """Verify local access (127.0.0.1) succeeds without token."""
@@ -125,7 +158,7 @@ class TestBridgeServer(unittest.TestCase):
             self.assertEqual(resp.status, HTTPStatus.OK)
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data.get("success"))
-            self.assertEqual(data.get("version"), "1.8.21")
+            self.assertEqual(data.get("version"), "1.8.22")
             self.assertIn("provider_authenticated", data)
             self.assertIn("active_provider", data)
             self.assertTrue(data.get("agy_installed"))

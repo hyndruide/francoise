@@ -107,12 +107,10 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
     def check_authorization(self) -> bool:
         """Validate Bearer token with local access exemption."""
         client_ip = self.client_address[0]
-        # Ingress and local container network calls are trusted
-        is_local = (
-            client_ip in ("127.0.0.1", "::1", "localhost")
-            or client_ip.startswith("172.30.")
-            or client_ip.startswith("172.17.")
-        )
+        # Loopback and the Supervisor internal network (hassio, 172.30.32.0/23:
+        # Ingress proxy and Home Assistant Core) are trusted. The default Docker
+        # bridge (172.17.0.0/16) is not.
+        is_local = client_ip in ("127.0.0.1", "::1", "localhost") or client_ip.startswith(("172.30.32.", "172.30.33."))
 
         auth_header = self.headers.get("Authorization", "")
         token = None
@@ -248,7 +246,15 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def proxy_terminal(self) -> None:
-        """Reverse-proxy HTTP and WebSocket requests to ttyd on port 8097."""
+        """Reverse-proxy HTTP and WebSocket requests to ttyd on port 8097.
+
+        The terminal gives shell-level access, so it is only reachable through the
+        Ingress server (authenticated by Home Assistant), never through the bridge
+        port that is published on the host network.
+        """
+        if not getattr(self.server, "is_ingress", True):
+            self.send_json(HTTPStatus.NOT_FOUND, {"success": False, "error": "Terminal disponible uniquement via Ingress"})
+            return
         backend_host = "127.0.0.1"
         backend_port = 8097
         clean_path = self.get_clean_path()
@@ -389,7 +395,7 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "success": True,
-                    "version": "1.8.21",
+                    "version": "1.8.22",
                     "active_provider": active_prov.provider_id,
                     "provider_name": active_prov.display_name,
                     "provider_authenticated": auth_ok,
@@ -745,7 +751,7 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
                         conversation_id=target_session_id,
                         model=model,
                         effort=effort,
-                        dangerously_skip_permissions=True,
+                        dangerously_skip_permissions=self.auth_manager.get_skip_permissions(),
                         timeout=timeout,
                     )
                 else:
@@ -831,6 +837,7 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
                 timeout=timeout,
                 pre_prompt=pre_prompt,
                 provider=self.provider_factory.get_active_provider(),
+                skip_permissions=self.auth_manager.get_skip_permissions(),
             )
 
             # Stream live events to this client (turn continues in background if client leaves)
@@ -969,7 +976,7 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
                     conversation_id=conv_id,
                     model=model,
                     effort=effort,
-                    dangerously_skip_permissions=True,
+                    dangerously_skip_permissions=self.auth_manager.get_skip_permissions(),
                     timeout=timeout,
                 )
             else:
@@ -1071,6 +1078,12 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         logger.info("%s - %s", self.address_string(), format % args)
 
 
+def _default_web_dir() -> Path:
+    """Locate the static web UI: <app>/web (addon/web locally, /app/web in the container)."""
+    candidate = Path(__file__).resolve().parent.parent / "web"
+    return candidate if candidate.is_dir() else Path("/app/web")
+
+
 class ChassitantBridgeServer(ThreadingHTTPServer):
     """Threaded HTTP Server carrying application state."""
 
@@ -1085,13 +1098,15 @@ class ChassitantBridgeServer(ThreadingHTTPServer):
         turn_manager: Optional[TurnManager] = None,
         ha_indexer: Optional[HaIndexer] = None,
         provider_factory: Optional[ProviderFactory] = None,
+        is_ingress: bool = True,
     ) -> None:
         super().__init__(server_address, ChassitantRequestHandler)
+        self.is_ingress = is_ingress
         self.auth_manager = auth_manager
         self.agy_client = agy_client
         self.conv_store = conv_store or ConversationStore()
         self.mcp_manager = mcp_manager or McpManager()
-        self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "addon" / "web")
+        self.web_dir = web_dir or _default_web_dir()
         self.turn_manager = turn_manager or TurnManager()
         self.ha_indexer = ha_indexer or HaIndexer()
         self.provider_factory = provider_factory or ProviderFactory(self.auth_manager, self.agy_client)
@@ -1112,9 +1127,7 @@ def main() -> None:
     bridge_port = int(os.getenv("PORT", config.get("port", 8099)))
 
     # Determine web directory
-    web_dir = Path(__file__).resolve().parent.parent / "addon" / "web"
-    if not web_dir.is_dir():
-        web_dir = Path("/app/web")
+    web_dir = _default_web_dir()
 
     print("=" * 68, flush=True)
     print(" 🌟 CHASSITANT - CHATBOT IA & BRIDGE HOME ASSISTANT 🌟", flush=True)
@@ -1149,7 +1162,9 @@ def main() -> None:
     server_bridge = None
     if bridge_port != ingress_port:
         try:
-            server_bridge = ChassitantBridgeServer((host, bridge_port), auth_mgr, agy_cli, conv_store, mcp_mgr, web_dir, turn_mgr, ha_indexer)
+            server_bridge = ChassitantBridgeServer(
+                (host, bridge_port), auth_mgr, agy_cli, conv_store, mcp_mgr, web_dir, turn_mgr, ha_indexer, is_ingress=False
+            )
             threading.Thread(target=server_bridge.serve_forever, daemon=True).start()
             print(f"🚀 Serveur Assist Bridge (Core API)  : http://{host}:{bridge_port}", flush=True)
         except Exception as err:

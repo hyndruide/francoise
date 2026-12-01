@@ -224,17 +224,34 @@ class AuthManager:
         """Return the active API key."""
         return self._config.get("api_key", "")
 
-    def get_pre_prompt(self) -> str:
-        """Return configured pre-prompt / system instructions if any."""
+    @staticmethod
+    def _read_addon_options() -> Dict[str, Any]:
+        """Return Home Assistant add-on options (/data/options.json), or {}."""
         options_path = Path("/data/options.json")
         if options_path.exists():
             try:
                 with open(options_path, "r", encoding="utf-8") as f:
-                    ha_opts = json.load(f)
-                    if ha_opts.get("pre_prompt"):
-                        return ha_opts["pre_prompt"].strip()
+                    data = json.load(f)
+                    return data if isinstance(data, dict) else {}
             except Exception:
                 pass
+        return {}
+
+    def get_skip_permissions(self) -> bool:
+        """Return whether agent CLIs may run tools without approval.
+
+        The add-on option takes precedence over the bridge config file.
+        """
+        ha_opts = self._read_addon_options()
+        if isinstance(ha_opts.get("dangerously_skip_permissions"), bool):
+            return ha_opts["dangerously_skip_permissions"]
+        return bool(self._config.get("dangerously_skip_permissions", True))
+
+    def get_pre_prompt(self) -> str:
+        """Return configured pre-prompt / system instructions if any."""
+        ha_opts = self._read_addon_options()
+        if ha_opts.get("pre_prompt"):
+            return str(ha_opts["pre_prompt"]).strip()
         val = self._config.get("pre_prompt")
         if val is not None:
             return val.strip()
