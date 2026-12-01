@@ -27,7 +27,7 @@ class ProviderFactory:
         cfg = self.auth_manager._config
 
         # 1. Google Antigravity (agy)
-        self._providers["agy"] = AgyProvider(self.agy_client)
+        self._providers["agy"] = AgyProvider(self.agy_client, skip_permissions=self.auth_manager.get_skip_permissions)
 
         # 2. Groq (Free fast models)
         groq_key = os.getenv("GROQ_API_KEY") or cfg.get("groq_api_key", "")
@@ -64,7 +64,7 @@ class ProviderFactory:
 
         # 5. OpenAI Codex CLI (ChatGPT Account or API Key)
         codex_key = os.getenv("OPENAI_API_KEY") or cfg.get("codex_api_key", "")
-        self._providers["codex"] = CodexProvider(api_key=codex_key)
+        self._providers["codex"] = CodexProvider(api_key=codex_key, skip_permissions=self.auth_manager.get_skip_permissions)
 
     def get_active_provider_id(self) -> str:
         # Default to 'agy' if not set

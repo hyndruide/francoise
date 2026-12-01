@@ -21,7 +21,13 @@ logger = logging.getLogger("chassitant.providers.codex")
 class CodexProvider(BaseProvider):
     """Provider integrating OpenAI's official Codex CLI connected to ChatGPT."""
 
-    def __init__(self, binary_path: Optional[str] = None, api_key: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        binary_path: Optional[str] = None,
+        api_key: Optional[str] = None,
+        skip_permissions: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        self._skip_permissions = skip_permissions or (lambda: True)
         self.binary_path = binary_path or self.find_binary()
         app_dir = os.environ.get("CHASSITANT_APP_DIR")
         if not app_dir or not os.path.isdir(app_dir):
@@ -219,10 +225,15 @@ class CodexProvider(BaseProvider):
             flags.append("--dangerously-bypass-approvals-and-sandbox")
         return flags
 
+    _BYPASS_FLAGS = ("--dangerously-bypass-approvals-and-sandbox", "--yolo")
+
     def get_exec_flags(self) -> List[str]:
         if self._cached_flags is None:
             self._cached_flags = self._detect_exec_flags()
-        return list(self._cached_flags)
+        flags = list(self._cached_flags)
+        if not self._skip_permissions():
+            flags = [f for f in flags if f not in self._BYPASS_FLAGS]
+        return flags
 
     def build_command(self, prompt: str, model: Optional[str] = None) -> List[str]:
         """Build the codex exec command list following the [OPTIONS] [PROMPT] syntax."""

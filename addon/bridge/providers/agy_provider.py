@@ -13,8 +13,9 @@ logger = logging.getLogger("chassitant.providers.agy")
 class AgyProvider(BaseProvider):
     """Provider integrating Google Antigravity CLI (agy)."""
 
-    def __init__(self, agy_client: Any) -> None:
+    def __init__(self, agy_client: Any, skip_permissions: Optional[Callable[[], bool]] = None) -> None:
         self.client = agy_client
+        self._skip_permissions = skip_permissions or (lambda: True)
 
     @property
     def provider_id(self) -> str:
@@ -123,7 +124,7 @@ class AgyProvider(BaseProvider):
             conversation_id=conversation_id,
             model=model,
             effort=effort,
-            dangerously_skip_permissions=True,
+            dangerously_skip_permissions=self._skip_permissions(),
             timeout=timeout,
             on_proc_started=on_proc_started,
             cancel_event=cancel_event,
