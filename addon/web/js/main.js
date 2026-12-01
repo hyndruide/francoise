@@ -3,6 +3,7 @@
  */
 
 import { apiCall } from './api.js';
+import { initAttachments } from './attachments.js';
 import { loadConversations } from './conversations.js';
 import { initDrawer } from './drawer.js';
 import { initEventListeners } from './events.js';
@@ -26,6 +27,7 @@ async function init() {
   initDrawer();
   initSettingsModal();
   initEventListeners();
+  initAttachments();
   updateModelBadges();
   loadProviders();
   loadProviderQuotas();

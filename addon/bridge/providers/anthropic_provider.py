@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
-from bridge.providers.common import build_system_prompt, history_to_messages
+from bridge.providers.common import build_system_prompt, claude_user_content, history_to_messages
 from bridge.providers.ha_mcp_tools import is_config_tool
 from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 
@@ -250,6 +250,7 @@ class AnthropicProvider(BaseProvider):
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {"type": "error", "error": "Clé API Anthropic non configurée. Renseignez-la dans Paramètres → Fournisseur IA."}
@@ -282,7 +283,9 @@ class AnthropicProvider(BaseProvider):
             request["betas"] = [_FALLBACK_BETA]
             request["fallbacks"] = "default"
 
-        messages: List[Dict[str, Any]] = history_to_messages(history) + [{"role": "user", "content": prompt}]
+        messages: List[Dict[str, Any]] = history_to_messages(history) + [
+            {"role": "user", "content": claude_user_content(prompt, images)}
+        ]
         full_text = ""
         usage_total: Dict[str, int] = {}
         step_counter = 0

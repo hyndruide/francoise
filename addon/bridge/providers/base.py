@@ -68,9 +68,12 @@ class BaseProvider(ABC):
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         """
         Stream events from the provider.
+
+        ``images`` holds the pictures attached to ``prompt``: [{"path": ..., "mime": ...}].
 
         ``history`` (only passed when ``supports_history`` is True) holds the
         stored messages before ``prompt``: [{"role": "user"|"assistant", "text": ...}].

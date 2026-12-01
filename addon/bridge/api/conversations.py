@@ -5,6 +5,7 @@ import secrets
 import time
 from http import HTTPStatus
 
+from bridge.attachments import DEFAULT_IMAGE_PROMPT, AttachmentError
 from bridge.httpd.router import Request, Response, Router
 from bridge.providers.common import conversation_history
 from bridge.services.turns import inject_system_prompt, run_sync_turn
@@ -51,8 +52,18 @@ def rename_conversation(req: Request, conv_id: str) -> Response:
 @router.route("DELETE", "/api/conversations/{conv_id}")
 def delete_conversation(req: Request, conv_id: str) -> Response:
     if req.app.conv_store.delete_conversation(conv_id):
+        req.app.attachments.delete_conversation(conv_id)
         return HTTPStatus.OK, {"success": True, "message": "Conversation supprimée"}
     return HTTPStatus.NOT_FOUND, {"success": False, "error": "Conversation non trouvée"}
+
+
+@router.route("GET", "/api/conversations/{conv_id}/images/{image_id}")
+def get_image(req: Request, conv_id: str, image_id: str) -> Response:
+    found = req.app.attachments.find(conv_id, image_id)
+    if not found:
+        return HTTPStatus.NOT_FOUND, {"success": False, "error": "Image introuvable"}
+    req.handler.send_bytes(HTTPStatus.OK, found["path"].read_bytes(), found["mime"], cache_seconds=86400)
+    return None
 
 
 @router.route("GET", "/api/conversations/{conv_id}/stream")
@@ -68,10 +79,18 @@ def reconnect_stream(req: Request, conv_id: str) -> Response:
 def send_message(req: Request, conv_id: str) -> Response:
     app = req.app
     prompt = str(req.body.get("prompt", "")).strip()
-    if not prompt:
+    raw_images = req.body.get("images")
+    if not prompt and not raw_images:
         return HTTPStatus.BAD_REQUEST, {"success": False, "error": "Le prompt ne peut pas être vide"}
+    try:
+        image_refs = app.attachments.save_images(conv_id, raw_images)
+    except AttachmentError as err:
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": str(err)}
 
-    app.conv_store.add_message(conv_id=conv_id, role="user", text=prompt)
+    app.conv_store.add_message(conv_id=conv_id, role="user", text=prompt, images=image_refs or None)
+    images = app.attachments.resolve(conv_id, image_refs)
+    # A photo sent without text still needs a prompt for the model.
+    provider_prompt = prompt or DEFAULT_IMAGE_PROMPT
 
     model = req.body.get("model")
     effort = req.body.get("effort") or app.auth_manager.get_default_effort()
@@ -86,7 +105,7 @@ def send_message(req: Request, conv_id: str) -> Response:
         # Start or subscribe to a background turn (it keeps running if the client leaves).
         turn = app.turn_manager.start_turn(
             conv_id=conv_id,
-            prompt=prompt,
+            prompt=provider_prompt,
             agy_client=app.agy_client,
             conv_store=app.conv_store,
             model=model,
@@ -95,6 +114,7 @@ def send_message(req: Request, conv_id: str) -> Response:
             pre_prompt=pre_prompt,
             provider=provider,
             skip_permissions=skip_permissions,
+            images=images,
         )
         req.handler.stream_turn_sse(turn)
         return None
@@ -103,20 +123,20 @@ def send_message(req: Request, conv_id: str) -> Response:
     # prompt; CLI providers get the pre-prompt inline on the first turn only.
     conv = app.conv_store.get_conversation(conv_id)
     session_id = conv.get("agy_conversation_id") if conv else None
-    sync_prompt = prompt
+    sync_prompt = provider_prompt
     history = None
     if getattr(provider, "supports_history", False):
-        history = conversation_history(conv, prompt)
+        history = conversation_history(conv, provider_prompt)
     elif session_id is None or len((conv or {}).get("messages", [])) <= 1:
-        sync_prompt = inject_system_prompt(prompt, pre_prompt, "Consignes système / Pré-prompt de l'utilisateur")
+        sync_prompt = inject_system_prompt(provider_prompt, pre_prompt, "Consignes système / Pré-prompt de l'utilisateur")
 
     logger.info(
         "Executing sync turn for conversation %s with provider %s (session_id=%s): '%s...'",
-        conv_id, provider.provider_id, session_id, prompt[:40],
+        conv_id, provider.provider_id, session_id, provider_prompt[:40],
     )
     result = run_sync_turn(
         provider, app.agy_client, sync_prompt, session_id, model, effort, timeout,
-        skip_permissions, provider_pre_prompt=pre_prompt, history=history,
+        skip_permissions, provider_pre_prompt=pre_prompt, history=history, images=images,
     )
 
     if result.get("conversation_id"):

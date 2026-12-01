@@ -6,6 +6,7 @@ Home Assistant services are replaced by fakes: nothing here needs agy, codex or 
 real Home Assistant instance.
 """
 
+import base64
 import http.client
 import json
 import shutil
@@ -27,11 +28,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes import FAKE_INVENTORY, FakeProvider, fake_indexer, fake_mcp_manager, fake_provider_factory
 
 
+# 1x1 transparent PNG.
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+PNG_DATA_URL = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
+
+
 # Every API route: (method, path template). "{id}" is replaced by a conversation id.
 PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("GET", "/api/conversations"),
     ("GET", "/api/conversations/{id}"),
     ("GET", "/api/conversations/{id}/stream"),
+    ("GET", "/api/conversations/{id}/images/{image_id}"),
     ("GET", "/api/status"),
     ("GET", "/api/health"),
     ("GET", "/api/rtk/status"),
@@ -273,6 +282,71 @@ class TestConversationsApi(ApiContractTestCase):
             time.sleep(0.05)
         self.assertEqual(msgs[-1]["role"], "assistant")
         self.assertIn(self.provider.reply, msgs[-1]["text"])
+
+    def test_send_photo_without_text(self) -> None:
+        conv_id = self.new_conversation("Nouvelle discussion")
+        self.provider.calls.clear()
+        status, data, _ = self.call(
+            "POST", f"/api/conversations/{conv_id}/send",
+            {"prompt": "", "images": [PNG_DATA_URL], "stream": False},
+        )
+        self.assertEqual(status, 200, data)
+        call = self.provider.calls[-1]
+        self.assertEqual(call["prompt"], "Voici une photo.")
+        self.assertEqual(len(call["images"]), 1)
+        self.assertEqual(call["images"][0]["mime"], "image/png")
+        user_msg = data["conversation"]["messages"][0]
+        self.assertEqual(user_msg["text"], "")
+        self.assertEqual(data["conversation"]["title"], "Photo")
+        image_id = user_msg["images"][0]["id"]
+
+        status, body, headers = self.call("GET", f"/api/conversations/{conv_id}/images/{image_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "image/png")
+        self.assertEqual(headers["content-length"], str(len(PNG_BYTES)))
+
+        # Deleting the conversation removes its photos.
+        self.call("DELETE", f"/api/conversations/{conv_id}")
+        status, _, _ = self.call("GET", f"/api/conversations/{conv_id}/images/{image_id}")
+        self.assertEqual(status, 404)
+
+    def test_send_photo_streaming_passes_images_to_provider(self) -> None:
+        conv_id = self.new_conversation()
+        self.provider.calls.clear()
+        status, _, _ = self.call(
+            "POST", f"/api/conversations/{conv_id}/send", {"prompt": "C'est quoi ?", "images": [PNG_DATA_URL]}
+        )
+        self.assertEqual(status, 200)
+        call = self.provider.calls[-1]
+        self.assertEqual(call["prompt"], "C'est quoi ?")
+        self.assertTrue(Path(call["images"][0]["path"]).is_file())
+
+    def test_send_rejects_invalid_images(self) -> None:
+        conv_id = self.new_conversation()
+        for images in (["data:image/png;base64,aGVsbG8="], ["data:text/plain;base64,aGVsbG8="], [PNG_DATA_URL] * 5, "x"):
+            with self.subTest(images=str(images)[:40]):
+                status, data, _ = self.call(
+                    "POST", f"/api/conversations/{conv_id}/send", {"prompt": "?", "images": images, "stream": False}
+                )
+                self.assertEqual(status, 400)
+                self.assertFalse(data["success"])
+
+    def test_unknown_image(self) -> None:
+        conv_id = self.new_conversation()
+        for image_id in ("0" * 32, "../../etc/passwd", "abc"):
+            status, _, _ = self.call("GET", f"/api/conversations/{conv_id}/images/{image_id}")
+            self.assertEqual(status, 404)
+
+    def test_oversized_body_is_refused_unread(self) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn.putrequest("POST", "/api/conversations/x/send")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(64 * 1024 * 1024))
+        conn.endheaders()
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 413)
+        self.assertFalse(json.loads(resp.read())["success"])
+        conn.close()
 
     def test_cancel_without_turn(self) -> None:
         conv_id = self.new_conversation()

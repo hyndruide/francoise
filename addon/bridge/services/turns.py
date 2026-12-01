@@ -5,6 +5,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from bridge.attachments import image_dirs, mention_prompt
+
 logger = logging.getLogger("chassitant.server")
 
 
@@ -19,6 +21,7 @@ def run_sync_turn(
     skip_permissions: bool,
     provider_pre_prompt: Optional[str] = None,
     history: Optional[List[Dict[str, Any]]] = None,
+    images: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Run one turn to completion and return a normalized result.
 
@@ -26,9 +29,14 @@ def run_sync_turn(
     duration_seconds, usage, error. ``prompt`` must already contain any
     injected system instructions; ``provider_pre_prompt`` is forwarded as-is to
     non-agy providers that handle it natively. ``history`` is only sent to
-    providers with ``supports_history``.
+    providers with ``supports_history``. ``images`` ([{"path", "mime"}]) are
+    the pictures attached to the prompt.
     """
     if provider.provider_id == "agy":
+        agy_kwargs: Dict[str, Any] = {}
+        if images:
+            prompt = mention_prompt(prompt, images, mention_prefix="@")
+            agy_kwargs["add_dirs"] = image_dirs(images)
         return agy_client.process(
             prompt=prompt,
             conversation_id=conversation_id,
@@ -36,6 +44,7 @@ def run_sync_turn(
             effort=effort,
             dangerously_skip_permissions=skip_permissions,
             timeout=timeout,
+            **agy_kwargs,
         )
 
     full_resp = ""
@@ -46,6 +55,8 @@ def run_sync_turn(
         kwargs["pre_prompt"] = provider_pre_prompt
     if history is not None and getattr(provider, "supports_history", False):
         kwargs["history"] = history
+    if images:
+        kwargs["images"] = images
     try:
         for ev in provider.process_stream(
             prompt=prompt,

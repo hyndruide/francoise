@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge.agy_client import AgyClient
 from bridge.api import build_router
+from bridge.attachments import AttachmentStore
 from bridge.auth_manager import AuthManager
 from bridge.conversation_store import ConversationStore
 from bridge.ha_indexer import HaIndexer
@@ -70,6 +71,7 @@ class ChassitantBridgeServer(ThreadingHTTPServer):
         self.auth_manager = auth_manager
         self.agy_client = agy_client
         self.conv_store = conv_store or ConversationStore()
+        self.attachments = AttachmentStore(self.conv_store.data_dir)
         self.mcp_manager = mcp_manager or McpManager()
         self.web_dir = web_dir or _default_web_dir()
         self.turn_manager = turn_manager or TurnManager()

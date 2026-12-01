@@ -2,6 +2,7 @@
  * Chat view: message rendering, code blocks, context gauge.
  */
 
+import { renderMessageImagesHtml } from './attachments.js';
 import { el, state } from './state.js';
 import { copyToClipboard, escapeHtml, formatTime, formatTokens, scrollToBottom } from './utils.js';
 
@@ -167,7 +168,7 @@ export function renderMessageHtml(msg) {
 
   let contentHtml = '';
   if (isUser) {
-    contentHtml = escapeHtml(msg.text).replace(/\n/g, '<br>');
+    contentHtml = renderMessageImagesHtml(msg) + escapeHtml(msg.text || '').replace(/\n/g, '<br>');
   } else {
     if (window.marked) {
       contentHtml = window.marked.parse(msg.text || '');

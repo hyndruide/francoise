@@ -11,7 +11,7 @@ import urllib.error
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
-from bridge.providers.common import build_system_prompt, history_to_messages
+from bridge.providers.common import build_system_prompt, history_to_messages, openai_user_content
 from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 from bridge.providers.web_tools import WEB_TOOL_DEFINITIONS
 
@@ -291,6 +291,7 @@ class OpenAICompatibleProvider(BaseProvider):
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {
@@ -311,7 +312,7 @@ class OpenAICompatibleProvider(BaseProvider):
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(pre_prompt)},
             *history_to_messages(history),
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": openai_user_content(prompt, images)},
         ]
 
         accumulated_full_text = ""
@@ -407,10 +408,13 @@ class OpenAICompatibleProvider(BaseProvider):
                 except Exception:
                     pass
                 logger.error("HTTP error from %s: %s (%s)", self.display_name, http_err.code, err_text)
-                yield {
-                    "type": "error",
-                    "error": f"Erreur {self.display_name} ({http_err.code}) : {err_text or http_err.reason}",
-                }
+                error = f"Erreur {self.display_name} ({http_err.code}) : {err_text or http_err.reason}"
+                if images and http_err.code in (400, 404, 415, 422):
+                    error += (
+                        f"\n\nLe modèle {chosen_model} ne lit peut-être pas les images : "
+                        "choisis un modèle « vision » dans Paramètres → Fournisseur IA."
+                    )
+                yield {"type": "error", "error": error}
                 return
             except Exception as ex:
                 logger.error("Streaming error with %s: %s", self.display_name, ex)

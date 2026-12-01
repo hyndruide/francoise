@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
+from bridge.attachments import HISTORY_IMAGE_NOTE, read_base64
 from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
 
@@ -64,17 +65,26 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
     return "\n\n".join(parts)
 
 
+def _history_text(message: Dict[str, Any]) -> str:
+    text = str(message.get("text") or "").strip()
+    if message.get("images"):
+        # Earlier photos are not re-sent (token cost): the model only sees a note.
+        text = f"{text}\n{HISTORY_IMAGE_NOTE}".strip()
+    return text
+
+
 def history_to_messages(history: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:
     """Convert stored conversation messages into alternating user/assistant turns.
 
-    - keeps only the last MAX_HISTORY_MESSAGES non-empty messages,
+    - keeps only the last MAX_HISTORY_MESSAGES non-empty messages (earlier
+      photos become a "[photo jointe]" note),
     - drops leading assistant messages (a conversation must start with the user),
     - merges consecutive messages of the same role.
     """
     cleaned = [
-        {"role": m.get("role"), "content": str(m.get("text") or "").strip()}
+        {"role": m.get("role"), "content": _history_text(m)}
         for m in (history or [])
-        if m.get("role") in ("user", "assistant") and str(m.get("text") or "").strip()
+        if m.get("role") in ("user", "assistant") and _history_text(m)
     ][-MAX_HISTORY_MESSAGES:]
 
     while cleaned and cleaned[0]["role"] != "user":
@@ -95,6 +105,32 @@ def history_to_messages(history: Optional[List[Dict[str, Any]]]) -> List[Dict[st
 def conversation_history(conv: Optional[Dict[str, Any]], current_prompt: str) -> List[Dict[str, Any]]:
     """Stored messages before the current prompt (which the send route already saved)."""
     messages = list((conv or {}).get("messages", []))
-    if messages and messages[-1].get("role") == "user" and str(messages[-1].get("text", "")).strip() == current_prompt.strip():
+    last_text = str(messages[-1].get("text", "")).strip() if messages else ""
+    # An empty text is a photo sent without a message (the provider gets a default prompt).
+    if messages and messages[-1].get("role") == "user" and last_text in (current_prompt.strip(), ""):
         messages = messages[:-1]
     return messages
+
+
+def claude_user_content(prompt: str, images: Optional[List[Dict[str, str]]]) -> Any:
+    """Anthropic user message content: the images first, then the text."""
+    if not images:
+        return prompt
+    blocks: List[Dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": img["mime"], "data": read_base64(img)}}
+        for img in images
+    ]
+    blocks.append({"type": "text", "text": prompt})
+    return blocks
+
+
+def openai_user_content(prompt: str, images: Optional[List[Dict[str, str]]]) -> Any:
+    """OpenAI-compatible user message content (text part + image_url data URLs)."""
+    if not images:
+        return prompt
+    parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    parts += [
+        {"type": "image_url", "image_url": {"url": f"data:{img['mime']};base64,{read_base64(img)}"}}
+        for img in images
+    ]
+    return parts
