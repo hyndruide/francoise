@@ -380,9 +380,12 @@
             <select id="select-provider" class="form-select">
               <option value="agy">🟣 Google Antigravity (Compte Google, Quota gratuit Gemini)</option>
               <option value="codex">🟢 OpenAI Codex CLI (Compte ChatGPT Plus/Pro, Quota inclus)</option>
+              <option value="anthropic">🟠 Claude (Clé API Anthropic, facturé au token)</option>
+              <option value="gemini">🔷 Gemini (Clé API Google AI Studio)</option>
               <option value="groq">⚡ Groq (Llama 3.3 70B Gratuit & Ultra-rapide)</option>
               <option value="openrouter">🌐 OpenRouter (DeepSeek R1 :free & multi-modèles)</option>
               <option value="ollama">🦙 Ollama (Modèles locaux 100% gratuits & privés)</option>
+              <option value="custom">🧩 Autre service compatible OpenAI (Mistral, DeepSeek, LM Studio...)</option>
             </select>
             <span id="provider-desc-help" class="form-help">Sélectionnez le moteur IA qui exécutera vos requêtes et automatisations.</span>
           </div>
@@ -426,6 +429,38 @@
               <input type="password" id="input-codex-key" class="form-input" placeholder="sk-proj-..." />
             </div>
           </div>
+          <div id="provider-config-anthropic" class="provider-config-box" style="display: none;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 12px;">Clé d'API Anthropic (sur <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color: #60a5fa;">console.anthropic.com</a>)</label>
+              <input type="password" id="input-anthropic-key" class="form-input" placeholder="sk-ant-..." autocomplete="off" />
+              <span class="form-help" style="font-size: 11px;">Facturé au token sur votre compte Anthropic. Opus 5.5 est le plus capable ; Haiku 5.5 est ~40x moins cher pour la domotique courante.</span>
+            </div>
+          </div>
+
+          <div id="provider-config-gemini" class="provider-config-box" style="display: none;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 12px;">Clé d'API Gemini (sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color: #60a5fa;">aistudio.google.com</a>)</label>
+              <input type="password" id="input-gemini-key" class="form-input" placeholder="AIza..." autocomplete="off" />
+              <span class="form-help" style="font-size: 11px;">Palier gratuit limité, puis facturé au token. La liste des modèles est chargée depuis votre compte une fois la clé enregistrée.</span>
+            </div>
+          </div>
+
+          <div id="provider-config-custom" class="provider-config-box" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" style="font-size: 12px;">URL de l'API (compatible OpenAI, se termine généralement par <code>/v1</code>)</label>
+              <input type="text" id="input-custom-url" class="form-input" placeholder="https://api.mistral.ai/v1" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" style="font-size: 12px;">Clé d'API (vide pour un serveur local sans authentification)</label>
+              <input type="password" id="input-custom-key" class="form-input" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 12px;">Modèle</label>
+              <input type="text" id="input-custom-model" class="form-input" placeholder="mistral-large-latest" />
+              <span class="form-help" style="font-size: 11px;">Exemples : <code>mistral-large-latest</code>, <code>deepseek-chat</code>, <code>gpt-4.1</code>, ou le nom d'un modèle chargé dans LM Studio.</span>
+            </div>
+          </div>
+
           <div id="provider-config-groq" class="provider-config-box" style="display: none;">
             <div class="form-group" style="margin-bottom: 0;">
               <label class="form-label" style="font-size: 12px;">Clé d'API Groq (Gratuite sur <a href="https://console.groq.com/keys" target="_blank" style="color: #60a5fa;">console.groq.com</a>)</label>
@@ -514,7 +549,7 @@
         <!-- Tab 4: About -->
         <div id="tab-about" class="tab-pane">
           <div style="display: flex; flex-direction: column; gap: 12px;">
-            <h3>Françoise v1.8.23</h3>
+            <h3>Françoise v1.8.24</h3>
             <p class="form-help">
               Module autonome Home Assistant intégrant les agents IA (Google Antigravity, OpenAI Codex, Groq, OpenRouter, Ollama) et le serveur MCP Home Assistant.
             </p>

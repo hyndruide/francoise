@@ -6,6 +6,7 @@ import time
 from http import HTTPStatus
 
 from bridge.httpd.router import Request, Response, Router
+from bridge.providers.common import conversation_history
 from bridge.services.turns import inject_system_prompt, run_sync_turn
 
 logger = logging.getLogger("chassitant.server")
@@ -98,11 +99,15 @@ def send_message(req: Request, conv_id: str) -> Response:
         req.handler.stream_turn_sse(turn)
         return None
 
-    # Synchronous mode: inject the pre-prompt on the first turn only.
+    # Synchronous mode. API providers get the history + the pre-prompt as system
+    # prompt; CLI providers get the pre-prompt inline on the first turn only.
     conv = app.conv_store.get_conversation(conv_id)
     session_id = conv.get("agy_conversation_id") if conv else None
     sync_prompt = prompt
-    if session_id is None or len((conv or {}).get("messages", [])) <= 1:
+    history = None
+    if getattr(provider, "supports_history", False):
+        history = conversation_history(conv, prompt)
+    elif session_id is None or len((conv or {}).get("messages", [])) <= 1:
         sync_prompt = inject_system_prompt(prompt, pre_prompt, "Consignes système / Pré-prompt de l'utilisateur")
 
     logger.info(
@@ -111,7 +116,7 @@ def send_message(req: Request, conv_id: str) -> Response:
     )
     result = run_sync_turn(
         provider, app.agy_client, sync_prompt, session_id, model, effort, timeout,
-        skip_permissions, provider_pre_prompt=pre_prompt,
+        skip_permissions, provider_pre_prompt=pre_prompt, history=history,
     )
 
     if result.get("conversation_id"):

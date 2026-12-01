@@ -9,6 +9,11 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 class BaseProvider(ABC):
     """Abstract interface defining the contract for AI providers."""
 
+    # Stateless API providers receive the earlier turns through ``history`` and
+    # the pre-prompt as a system prompt. CLI providers (agy, codex) keep their
+    # own server-side session and leave this False.
+    supports_history: bool = False
+
     @property
     @abstractmethod
     def provider_id(self) -> str:
@@ -62,9 +67,13 @@ class BaseProvider(ABC):
         pre_prompt: Optional[str] = None,
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         """
         Stream events from the provider.
+
+        ``history`` (only passed when ``supports_history`` is True) holds the
+        stored messages before ``prompt``: [{"role": "user"|"assistant", "text": ...}].
         Yields:
           - {"type": "status", "message": ...}
           - {"type": "init", "conversation_id": ...}

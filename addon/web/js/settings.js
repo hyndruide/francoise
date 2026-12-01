@@ -147,17 +147,14 @@ export function initSettingsModal() {
           body: JSON.stringify({ provider: chosenProvider }),
         });
 
+        const fields = providerFields()[chosenProvider] || {};
         const configPayload = {};
-        if (chosenProvider === 'codex' && el.inputCodexKey && el.inputCodexKey.value) {
-          configPayload.api_key = el.inputCodexKey.value.trim();
-        } else if (chosenProvider === 'groq' && el.inputGroqKey && el.inputGroqKey.value) {
-          configPayload.api_key = el.inputGroqKey.value.trim();
-        } else if (chosenProvider === 'openrouter' && el.inputOpenRouterKey && el.inputOpenRouterKey.value) {
-          configPayload.api_key = el.inputOpenRouterKey.value.trim();
-        } else if (chosenProvider === 'ollama' && el.inputOllamaUrl && el.inputOllamaUrl.value) {
-          configPayload.url = el.inputOllamaUrl.value.trim();
-        }
-        if (el.selectModel && el.selectModel.value) {
+        const typed = (input) => (input && input.value ? input.value.trim() : '');
+        if (typed(fields.key)) configPayload.api_key = typed(fields.key);
+        if (typed(fields.url)) configPayload.url = typed(fields.url);
+        if (typed(fields.model)) {
+          configPayload.model = typed(fields.model); // free-text model (custom endpoint)
+        } else if (el.selectModel && el.selectModel.value) {
           configPayload.model = el.selectModel.value;
         }
 
@@ -166,6 +163,15 @@ export function initSettingsModal() {
             method: 'POST',
             body: JSON.stringify({ provider: chosenProvider, config: configPayload }),
           });
+          // Never keep a secret in the DOM once saved; reload to refresh live model lists.
+          if (fields.key) fields.key.value = '';
+          await loadProviders();
+          if (configPayload.model && el.selectModel) {
+            if (![...el.selectModel.options].some((o) => o.value === configPayload.model)) {
+              el.selectModel.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(configPayload.model)}">${escapeHtml(configPayload.model)}</option>`);
+            }
+            el.selectModel.value = configPayload.model;
+          }
         }
       } catch (err) {
         console.debug('Failed to update provider:', err);
@@ -244,11 +250,23 @@ export function initSettingsModal() {
   }
 }
 
+/** Provider-specific settings: config box and inputs (key / url / free-text model). */
+export function providerFields() {
+  return {
+    codex: { box: el.providerConfigCodex, key: el.inputCodexKey },
+    anthropic: { box: el.providerConfigAnthropic, key: el.inputAnthropicKey },
+    gemini: { box: el.providerConfigGemini, key: el.inputGeminiKey },
+    groq: { box: el.providerConfigGroq, key: el.inputGroqKey },
+    openrouter: { box: el.providerConfigOpenRouter, key: el.inputOpenRouterKey },
+    ollama: { box: el.providerConfigOllama, url: el.inputOllamaUrl },
+    custom: { box: el.providerConfigCustom, key: el.inputCustomKey, url: el.inputCustomUrl, model: el.inputCustomModel },
+  };
+}
+
 export function updateProviderUiVisibility(providerId) {
-  if (el.providerConfigCodex) el.providerConfigCodex.style.display = providerId === 'codex' ? 'block' : 'none';
-  if (el.providerConfigGroq) el.providerConfigGroq.style.display = providerId === 'groq' ? 'block' : 'none';
-  if (el.providerConfigOpenRouter) el.providerConfigOpenRouter.style.display = providerId === 'openrouter' ? 'block' : 'none';
-  if (el.providerConfigOllama) el.providerConfigOllama.style.display = providerId === 'ollama' ? 'block' : 'none';
+  for (const [id, fields] of Object.entries(providerFields())) {
+    if (fields.box) fields.box.style.display = id === providerId ? 'block' : 'none';
+  }
 }
 
 export function renderProviderModels(providerId, selectedModel = null) {
@@ -278,21 +296,20 @@ export async function loadProviders() {
         renderProviderModels(state.activeProviderId, state.settings.model);
       }
 
-      const codexProv = res.providers.find((p) => p.id === 'codex');
-      if (codexProv && codexProv.config?.api_key_set && el.inputCodexKey && !el.inputCodexKey.value) {
-        el.inputCodexKey.placeholder = '•••••••••••••••••••• (Clé enregistrée)';
-      }
-      const groqProv = res.providers.find((p) => p.id === 'groq');
-      if (groqProv && groqProv.config?.api_key_set && el.inputGroqKey && !el.inputGroqKey.value) {
-        el.inputGroqKey.placeholder = '•••••••••••••••••••• (Clé enregistrée)';
-      }
-      const orProv = res.providers.find((p) => p.id === 'openrouter');
-      if (orProv && orProv.config?.api_key_set && el.inputOpenRouterKey && !el.inputOpenRouterKey.value) {
-        el.inputOpenRouterKey.placeholder = '•••••••••••••••••••• (Clé enregistrée)';
-      }
-      const ollamaProv = res.providers.find((p) => p.id === 'ollama');
-      if (ollamaProv && ollamaProv.config?.base_url && el.inputOllamaUrl) {
-        el.inputOllamaUrl.value = ollamaProv.config.base_url;
+      // The server never returns keys, only whether one is saved.
+      const fieldsById = providerFields();
+      for (const prov of res.providers) {
+        const fields = fieldsById[prov.id];
+        if (!fields) continue;
+        if (fields.key && prov.config?.api_key_set && !fields.key.value) {
+          fields.key.placeholder = '•••••••••••••••••••• (Clé enregistrée)';
+        }
+        if (fields.url && prov.config?.base_url) {
+          fields.url.value = prov.config.base_url;
+        }
+        if (fields.model && prov.config?.default_model && prov.config.default_model !== 'default' && !fields.model.value) {
+          fields.model.value = prov.config.default_model;
+        }
       }
 
       updateModelBadges();

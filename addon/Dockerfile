@@ -51,6 +51,9 @@ RUN ARCH="$(uname -m)" && \
 # Install ha-mcp (Home Assistant MCP Server)
 RUN pip3 install --no-cache-dir --break-system-packages ha-mcp
 
+# Anthropic SDK for the Claude API-key provider (pinned)
+RUN pip3 install --no-cache-dir --break-system-packages anthropic==2.10.0
+
 # Set working directory
 WORKDIR /app
 

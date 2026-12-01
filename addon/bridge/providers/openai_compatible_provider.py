@@ -1,4 +1,4 @@
-"""Universal OpenAI-compatible streaming provider for Groq, OpenRouter, and local Ollama."""
+"""Universal OpenAI-compatible streaming provider: Groq, OpenRouter, Ollama, Gemini and any custom endpoint."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import urllib.error
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
-from bridge.providers.ha_tools import HA_TOOL_DEFINITIONS, execute_ha_tool, get_ha_context_snippet
+from bridge.providers.common import build_system_prompt, history_to_messages
+from bridge.providers.ha_tools import HA_TOOL_DEFINITIONS, execute_ha_tool
 
 logger = logging.getLogger("chassitant.providers.openai_compatible")
 
@@ -30,6 +31,11 @@ DEFAULT_MODELS: Dict[str, List[Dict[str, str]]] = {
         {"id": "anthropic/claude-3.7-sonnet", "name": "Claude 3.7 Sonnet (Anthropic)"},
         {"id": "openai/gpt-4o", "name": "GPT-4o (OpenAI)"},
     ],
+    # Fallback only: the live list is fetched from the API with the user's key.
+    "gemini": [
+        {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash"},
+        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"},
+    ],
     "ollama": [
         {"id": "llama3.2", "name": "Llama 3.2 (3B - Local rapide)"},
         {"id": "qwen2.5", "name": "Qwen 2.5 (Local domotique)"},
@@ -38,8 +44,13 @@ DEFAULT_MODELS: Dict[str, List[Dict[str, str]]] = {
 }
 
 
+_MODELS_CACHE_TTL = 600.0
+
+
 class OpenAICompatibleProvider(BaseProvider):
     """Handles communication with any OpenAI-compatible API endpoint."""
+
+    supports_history = True
 
     def __init__(
         self,
@@ -49,13 +60,18 @@ class OpenAICompatibleProvider(BaseProvider):
         base_url: str,
         api_key: Optional[str] = None,
         default_model: Optional[str] = None,
+        live_models: bool = False,
+        key_required: bool = True,
     ) -> None:
         self._provider_id = provider_id
         self._display_name = display_name
         self._description = description
-        self.base_url = base_url.rstrip("/")
+        self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self.default_model = default_model or (DEFAULT_MODELS.get(provider_id, [{}])[0].get("id", "default"))
+        self.live_models = live_models  # fetch GET {base_url}/models instead of the curated list
+        self.key_required = key_required
+        self._models_cache: Optional[Tuple[float, List[Dict[str, str]]]] = None
 
     @property
     def provider_id(self) -> str:
@@ -70,14 +86,18 @@ class OpenAICompatibleProvider(BaseProvider):
         return self._description
 
     def is_configured(self) -> bool:
-        if self._provider_id == "ollama":
-            return bool(self.base_url)
+        if not self.base_url:
+            return False
+        if not self.key_required:
+            return True
         return bool(self.api_key and self.api_key.strip())
 
     def check_auth(self, timeout: int = 15) -> Tuple[bool, str]:
         if not self.is_configured():
             if self._provider_id == "ollama":
-                return False, f"URL Ollama non configurée (ex: http://localhost:11434/v1)."
+                return False, "URL Ollama non configurée (ex: http://localhost:11434/v1)."
+            if not self.base_url:
+                return False, f"URL de l'API non configurée pour {self.display_name}."
             return False, f"Clé API non configurée pour {self.display_name}."
 
         url = f"{self.base_url}/models"
@@ -97,10 +117,42 @@ class OpenAICompatibleProvider(BaseProvider):
             return False, f"Erreur de connexion : {ex}"
 
     def list_models(self) -> List[Dict[str, str]]:
-        # Return curated list for fast UI rendering
-        return DEFAULT_MODELS.get(self._provider_id, [
-            {"id": "default", "name": f"{self.display_name} (Modèle par défaut)"}
-        ])
+        fallback = DEFAULT_MODELS.get(self._provider_id) or [
+            {"id": self.default_model or "default", "name": f"{self.default_model or 'Modèle par défaut'}"}
+        ]
+        if not (self.live_models and self.is_configured()):
+            return fallback
+        cached = self._models_cache
+        if cached and time.time() - cached[0] < _MODELS_CACHE_TTL:
+            return cached[1]
+        models = self._fetch_models() or fallback
+        self._models_cache = (time.time(), models)
+        return models
+
+    def _fetch_models(self) -> List[Dict[str, str]]:
+        """GET {base_url}/models (OpenAI format). Gemini ids come as 'models/<id>'."""
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        try:
+            req = urllib.request.Request(f"{self.base_url}/models", headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as ex:
+            logger.debug("Could not list models for %s: %s", self._provider_id, ex)
+            return []
+        models = []
+        for item in data.get("data", []) if isinstance(data, dict) else []:
+            mid = str(item.get("id", "")).strip()
+            if mid.startswith("models/"):
+                mid = mid[len("models/"):]
+            if not mid:
+                continue
+            if self._provider_id == "gemini" and not mid.startswith("gemini"):
+                continue  # skip embedding / imagen / tts-only models
+            models.append({"id": mid, "name": item.get("display_name") or mid})
+        models.sort(key=lambda m: m["id"])
+        return models
 
     def get_quota_status(self) -> Dict[str, Any]:
         """Fetch quota and credit balance for OpenAI-compatible providers."""
@@ -145,6 +197,24 @@ class OpenAICompatibleProvider(BaseProvider):
                 "summary": "30 req/min • 6 000 tokens/min • Gratuit",
                 "note": "Plafond gratuit de 14 400 requêtes / jour réinitialisé quotidiennement.",
             }
+        elif pid == "gemini":
+            return {
+                "provider": pid,
+                "display_name": self.display_name,
+                "plan": "API Gemini (Google AI Studio)",
+                "is_authenticated": bool(self.api_key),
+                "quota_type": "pay_as_you_go",
+                "summary": "Palier gratuit limité, puis facturé au token" if self.api_key else "Non configuré",
+                "note": "Limites et consommation : aistudio.google.com → Usage.",
+            }
+        elif pid == "custom":
+            return {
+                "provider": pid,
+                "display_name": self.display_name,
+                "plan": f"Endpoint personnalisé ({self.base_url or 'non configuré'})",
+                "is_authenticated": self.is_configured(),
+                "summary": f"Modèle : {self.default_model}" if self.is_configured() else "Non configuré",
+            }
         elif pid == "ollama":
             return {
                 "provider": pid,
@@ -172,6 +242,7 @@ class OpenAICompatibleProvider(BaseProvider):
         pre_prompt: Optional[str] = None,
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {
@@ -180,31 +251,14 @@ class OpenAICompatibleProvider(BaseProvider):
             }
             return
 
-        chosen_model = model if (model and model != "default") else self.default_model
+        chosen_model = model if (model and model != "default" and not model.startswith("claude-")) else self.default_model
 
         yield {"type": "status", "message": f"Connexion à {self.display_name} ({chosen_model})..."}
         yield {"type": "init", "conversation_id": conversation_id or "default"}
 
-        # Build system prompt with pre_prompt and HA_CONTEXT
-        system_parts = []
-        if pre_prompt and pre_prompt.strip():
-            system_parts.append(pre_prompt.strip())
-
-        ctx = get_ha_context_snippet()
-        if ctx:
-            system_parts.append(
-                f"\n--- INVENTAIRE & CAPTEURS HOME ASSISTANT ACTUELS ---\n{ctx}\n"
-                f"Utilise directement ces entités pour répondre ou piloter la maison.\n"
-            )
-
-        system_parts.append(
-            "Tu as accès à des outils pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search. "
-            "Utilise-les lorsque l'utilisateur te demande d'effectuer une action ou de vérifier un état."
-        )
-        system_content = "\n\n".join(system_parts)
-
         messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": system_content},
+            {"role": "system", "content": build_system_prompt(pre_prompt)},
+            *history_to_messages(history),
             {"role": "user", "content": prompt},
         ]
 
@@ -328,6 +382,7 @@ class OpenAICompatibleProvider(BaseProvider):
                 "tool_calls": [],
             }
 
+            tool_messages: List[Dict[str, Any]] = []
             for idx, tc in sorted(tool_calls_accumulator.items()):
                 t_name = tc.get("name", "")
                 t_args_str = tc.get("arguments", "{}")
@@ -364,14 +419,16 @@ class OpenAICompatibleProvider(BaseProvider):
                     "step_index": step_counter,
                 }
 
-                # Add to messages history for the next round
-                messages.append(assistant_msg)
-                messages.append({
+                tool_messages.append({
                     "role": "tool",
                     "tool_call_id": t_id,
                     "name": t_name,
                     "content": json.dumps(t_result, ensure_ascii=False),
                 })
+
+            # One assistant message carrying every tool call, then one result per call.
+            messages.append(assistant_msg)
+            messages.extend(tool_messages)
 
         duration = time.time() - start_time
         yield {
