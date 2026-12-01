@@ -257,6 +257,9 @@ def build_usage_report(
     return report_markdown.strip(), report_usage
 
 
+TERMINAL_EVENT_TYPES = ("finished", "error", "cancelled")
+
+
 class ActiveTurn:
     """Represents a turn running in the background for a conversation."""
 
@@ -273,6 +276,8 @@ class ActiveTurn:
         self._cancelled = threading.Event()
         self._subscribers: List[queue.Queue] = []
         self._lock = threading.Lock()
+        # Last finished/error/cancelled event, replayed to late subscribers.
+        self._terminal_event: Optional[Dict[str, Any]] = None
 
     @property
     def is_cancelled(self) -> bool:
@@ -338,6 +343,13 @@ class ActiveTurn:
                     q.put_nowait({"type": "text_delta", "delta": self.accumulated_text})
                 except queue.Full:
                     pass
+            # The turn may already be over (fast provider, or reconnect after the
+            # end): without this the client would never receive the final event.
+            if self._terminal_event is not None:
+                try:
+                    q.put_nowait(self._terminal_event)
+                except queue.Full:
+                    pass
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
@@ -349,6 +361,8 @@ class ActiveTurn:
     def broadcast(self, event: Dict[str, Any]) -> None:
         """Broadcast an event to all active subscribers."""
         with self._lock:
+            if event.get("type") in TERMINAL_EVENT_TYPES:
+                self._terminal_event = event
             for q in list(self._subscribers):
                 try:
                     q.put_nowait(event)

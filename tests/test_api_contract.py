@@ -213,6 +213,12 @@ class TestAccessControl(ApiContractTestCase):
                     status, _, _ = self.call(method, path, token=None)
                     self.assertEqual(status, 200)
 
+    def test_route_table_matches_access_matrix(self) -> None:
+        """A new route must be added to PROTECTED_ROUTES or PUBLIC_ROUTES on purpose."""
+        declared = {(r.method, r.template.replace("{conv_id}", "{id}")): r.public for r in self.server.router.routes}
+        expected = {**{r: False for r in PROTECTED_ROUTES}, **{r: True for r in PUBLIC_ROUTES}}
+        self.assertEqual(declared, expected)
+
     def test_trusted_networks(self) -> None:
         trusted = ChassitantRequestHandler.is_trusted_client
         for ip in ("127.0.0.1", "::1", "172.30.32.2", "172.30.33.5"):
@@ -324,6 +330,11 @@ class TestMiscApi(ApiContractTestCase):
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
+    def test_wrong_method_on_known_route(self) -> None:
+        status, data, _ = self.call("DELETE", "/api/settings")
+        self.assertEqual(status, 405)
+        self.assertFalse(data["success"])
+
     def test_unknown_endpoints(self) -> None:
         for method in ("POST", "PATCH", "DELETE"):
             with self.subTest(method=method):
@@ -375,6 +386,37 @@ class TestMiscApi(ApiContractTestCase):
         status, _, headers = self.call("OPTIONS", "/api/conversations", token=None)
         self.assertEqual(status, 204)
         self.assertIn("PATCH", headers["access-control-allow-methods"])
+
+
+class TestRouterAndTurns(unittest.TestCase):
+    def test_router_params_and_methods(self) -> None:
+        from bridge.httpd.router import Router
+
+        router = Router()
+
+        @router.route("GET", "/api/items/{item_id}/parts/{part}")
+        def get_part(req: Any, item_id: str, part: str) -> Any:
+            return 200, {"item": item_id, "part": part}
+
+        route, params, _ = router.match("GET", "/api/items/42/parts/a.b")
+        self.assertIs(route.handler, get_part)
+        self.assertEqual(params, {"item_id": "42", "part": "a.b"})
+        route, _, allowed = router.match("POST", "/api/items/42/parts/x")
+        self.assertIsNone(route)
+        self.assertEqual(allowed, ["GET"])
+        route, _, allowed = router.match("GET", "/api/items/42/parts/x/extra")
+        self.assertIsNone(route)
+        self.assertEqual(allowed, [])
+
+    def test_late_subscriber_gets_final_event(self) -> None:
+        from bridge.turn_manager import ActiveTurn
+
+        turn = ActiveTurn("conv", "prompt")
+        turn.accumulated_text = "réponse"
+        turn.broadcast({"type": "finished", "tokens": 3})
+        q = turn.subscribe()
+        events = [q.get_nowait() for _ in range(q.qsize())]
+        self.assertEqual([e["type"] for e in events], ["text_delta", "finished"])
 
 
 class TestStaticFiles(ApiContractTestCase):
