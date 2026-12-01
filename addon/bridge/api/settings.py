@@ -43,6 +43,9 @@ def update_settings(req: Request) -> Response:
         new_mode = str(body["mcp_mode"]).strip().lower()
         auth.set_mcp_mode(new_mode)
         req.app.mcp_manager.auto_configure_homeassistant_mcp(mode=new_mode)
+        from bridge.providers.ha_mcp_tools import set_mode
+
+        set_mode(new_mode)  # API-key providers: applied on the next turn
     return HTTPStatus.OK, _settings_payload(auth)
 
 

@@ -668,7 +668,9 @@ class TestHaMcpTools(unittest.TestCase):
         self.client = ha_mcp_tools.McpStdioClient([sys.executable, str(script)], env={})
         self.patches = [
             mock.patch.object(ha_mcp_tools, "_client", self.client),
-            mock.patch.object(ha_mcp_tools, "_definitions", None),
+            mock.patch.object(ha_mcp_tools, "_server_tools", None),
+            mock.patch.object(ha_mcp_tools, "_defs_cache", {}),
+            mock.patch.object(ha_mcp_tools, "_mode", "eco"),
             mock.patch.object(ha_mcp_tools, "_last_failure", 0.0),
             mock.patch.object(ha_mcp_tools, "_loader", None),
             mock.patch.object(ha_mcp_tools, "_loaded", threading.Event()),
@@ -705,6 +707,23 @@ class TestHaMcpTools(unittest.TestCase):
         self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_config_set_script"])
         with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
             self.assertIn("ha_config_set_automation", build_system_prompt(None))
+
+    def test_full_profile_adds_deletions_live(self) -> None:
+        from bridge.providers.common import build_system_prompt
+        from bridge.providers.ha_tools import execute_ha_tool
+        self.assertEqual(len(self.m.get_config_tool_definitions(wait=10)), 1)
+        refused = execute_ha_tool("ha_config_remove_script", {"script_id": "s"})
+        self.assertIn("mode Complet", refused["error"])  # not offered in eco, not run either
+
+        self.m.set_mode("full")
+        names = [d["function"]["name"] for d in self.m.get_config_tool_definitions()]
+        self.assertEqual(names, ["ha_config_set_script", "ha_config_remove_script"])  # same ha-mcp, no restart
+        self.assertTrue(execute_ha_tool("ha_config_remove_script", {"script_id": "s"})["success"])
+        with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            self.assertIn("confirmation explicite", build_system_prompt(None))
+        self.m.set_mode("eco")
+        with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            self.assertIn("mode Complet", build_system_prompt(None))
 
     def test_slow_start_does_not_block_turns(self) -> None:
         slow = self.m.McpStdioClient([sys.executable, str(self.script)], env={**os.environ, "FAKE_START_DELAY": "1.5"})
