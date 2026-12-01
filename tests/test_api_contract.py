@@ -340,10 +340,27 @@ class TestMiscApi(ApiContractTestCase):
             self.assertTrue(data["valid"])
         status, data, _ = self.call("POST", "/api/auth/api-key", {"api_key": ""})
         self.assertEqual(status, 400)
-        with mock.patch.object(AuthManager, "set_gemini_api_key") as setter:
-            status, data, _ = self.call("POST", "/api/auth/api-key", {"api_key": "k-123"})
-            self.assertEqual(status, 200)
-            setter.assert_called_once_with("k-123")
+        factory = self.factory
+        try:
+            # agy: the key is agy's Gemini key.
+            factory.get_active_provider_id.return_value = "agy"
+            with mock.patch.object(AuthManager, "set_gemini_api_key") as setter:
+                status, data, _ = self.call("POST", "/api/auth/api-key", {"api_key": "k-123"})
+                self.assertEqual(status, 200)
+                setter.assert_called_once_with("k-123")
+            # API-key provider: stored in that provider's config, not as a Gemini key.
+            factory.get_active_provider_id.return_value = "anthropic"
+            with mock.patch.object(AuthManager, "set_gemini_api_key") as setter:
+                status, data, _ = self.call("POST", "/api/auth/api-key", {"api_key": "sk-ant-x"})
+                self.assertEqual(status, 200)
+                setter.assert_not_called()
+                factory.update_provider_config.assert_called_with("anthropic", {"api_key": "sk-ant-x"})
+            # Provider without API key.
+            factory.get_active_provider_id.return_value = "ollama"
+            status, data, _ = self.call("POST", "/api/auth/api-key", {"api_key": "x"})
+            self.assertEqual(status, 400)
+        finally:
+            factory.get_active_provider_id.return_value = self.provider.provider_id
 
     def test_options_preflight(self) -> None:
         status, _, headers = self.call("OPTIONS", "/api/conversations", token=None)

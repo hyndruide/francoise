@@ -4,6 +4,7 @@ from http import HTTPStatus
 from typing import Any, Dict
 
 from bridge.httpd.router import Request, Response, Router
+from bridge.providers.factory import PROVIDER_FIELDS
 
 router = Router()
 
@@ -83,9 +84,14 @@ def save_api_key(req: Request) -> Response:
     key = str(req.body.get("api_key") or "").strip()
     if not key:
         return HTTPStatus.BAD_REQUEST, {"success": False, "error": "Clé API requise"}
-    provider = req.app.provider_factory.get_active_provider()
-    if provider.provider_id in ("codex", "groq", "openrouter"):
-        req.app.provider_factory.update_provider_config(provider.provider_id, {"api_key": key})
-    req.app.auth_manager.set_gemini_api_key(key)
-    auth_ok, auth_msg = provider.check_auth(timeout=5)
+    factory = req.app.provider_factory
+    provider_id = factory.get_active_provider_id()
+    if provider_id == "agy":
+        # agy's API-key mode reads GEMINI_API_KEY.
+        req.app.auth_manager.set_gemini_api_key(key)
+    elif "api_key" in PROVIDER_FIELDS.get(provider_id, {}):
+        factory.update_provider_config(provider_id, {"api_key": key})
+    else:
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": f"Le fournisseur {provider_id} n'utilise pas de clé API"}
+    auth_ok, auth_msg = factory.get_active_provider().check_auth(timeout=5)
     return HTTPStatus.OK, {"success": True, "authenticated": auth_ok, "message": auth_msg}

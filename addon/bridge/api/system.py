@@ -157,10 +157,16 @@ def process(req: Request) -> Response:
 
     conv_id = req.body.get("conversation_id")
     pre_prompt = req.body.get("system_prompt") or app.auth_manager.get_pre_prompt()
-    effective_prompt = prompt if conv_id else inject_system_prompt(prompt, pre_prompt, "Consignes système")
+    provider = app.provider_factory.get_active_provider()
+    if getattr(provider, "supports_history", False):
+        # API providers take the pre-prompt as their system prompt.
+        effective_prompt, provider_pre_prompt = prompt, pre_prompt
+    else:
+        effective_prompt = prompt if conv_id else inject_system_prompt(prompt, pre_prompt, "Consignes système")
+        provider_pre_prompt = None
 
     result = run_sync_turn(
-        app.provider_factory.get_active_provider(),
+        provider,
         app.agy_client,
         effective_prompt,
         conv_id,
@@ -168,5 +174,6 @@ def process(req: Request) -> Response:
         req.body.get("effort") or app.auth_manager.get_default_effort(),
         int(req.body.get("timeout", 300)),
         app.auth_manager.get_skip_permissions(),
+        provider_pre_prompt=provider_pre_prompt,
     )
     return (HTTPStatus.OK if result.get("success") else HTTPStatus.INTERNAL_SERVER_ERROR), result

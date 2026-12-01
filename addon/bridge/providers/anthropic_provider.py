@@ -1,0 +1,329 @@
+"""Claude provider (Anthropic API key) using the official ``anthropic`` Python SDK.
+
+Streams the answer, runs the Home Assistant tools (ha_get_state, ha_call_service,
+ha_search) in a manual tool loop, and sends the conversation history so Claude
+remembers earlier turns.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+from bridge.providers.base import BaseProvider
+from bridge.providers.common import build_system_prompt, history_to_messages
+from bridge.providers.ha_tools import HA_TOOL_DEFINITIONS, execute_ha_tool
+
+logger = logging.getLogger("chassitant.providers.anthropic")
+
+CLAUDE_MODELS: List[Dict[str, str]] = [
+    {"id": "claude-opus-5-5", "name": "Claude Opus 5.5 (Recommandé, le plus capable)"},
+    {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5 (Rapide, ~2x moins cher)"},
+    {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5 (Très économique, ~40x moins cher)"},
+]
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+
+# Models that accept the server-side refusal fallback ("default" routing).
+_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+_MAX_TOKENS = 64000  # streaming: no HTTP timeout concern
+_MAX_TOOL_ROUNDS = 8
+_MAX_JSON_RETRIES = 2
+_AUTH_CACHE_TTL = 300.0
+
+
+def _claude_tools() -> List[Dict[str, Any]]:
+    """Home Assistant tools in Messages API format (from the shared OpenAI-style definitions)."""
+    tools = []
+    for d in HA_TOOL_DEFINITIONS:
+        fn = d["function"]
+        tools.append({
+            "name": fn["name"],
+            "description": fn["description"],
+            "input_schema": fn["parameters"],
+            # Stream tool inputs as generated; inputs are validated below before running.
+            "eager_input_streaming": True,
+        })
+    return tools
+
+
+def _valid_tool_input(name: str, args: Any) -> bool:
+    """The streaming parser can return a truncated or mistyped input: check before running."""
+    if not isinstance(args, dict):
+        return False
+    if name == "ha_get_state":
+        return isinstance(args.get("entity_id"), str) and bool(args["entity_id"].strip())
+    if name == "ha_call_service":
+        return (
+            isinstance(args.get("domain"), str)
+            and isinstance(args.get("service"), str)
+            and isinstance(args.get("service_data", {}), dict)
+        )
+    if name == "ha_search":
+        return all(isinstance(args.get(k, ""), str) for k in ("domain", "query"))
+    return False
+
+
+def _import_sdk() -> Any:
+    """The SDK is imported lazily so the bridge keeps working when it is missing."""
+    try:
+        import anthropic
+
+        return anthropic
+    except ImportError:
+        return None
+
+
+def _usage_dict(usage: Any) -> Dict[str, int]:
+    if usage is None:
+        return {}
+    uncached = getattr(usage, "input_tokens", 0) or 0
+    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    output = getattr(usage, "output_tokens", 0) or 0
+    total_input = uncached + cache_read + cache_write
+    return {
+        "input_tokens": total_input,
+        "output_tokens": output,
+        "total_tokens": total_input + output,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_write,
+    }
+
+
+class AnthropicProvider(BaseProvider):
+    """Claude through the Anthropic Messages API (billed per token on the user's key)."""
+
+    supports_history = True
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        default_model: Optional[str] = None,
+        client_factory: Optional[Callable[[str], Any]] = None,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.default_model = default_model or DEFAULT_CLAUDE_MODEL
+        self._client_factory = client_factory  # injected by tests
+        self._auth_cache: Optional[Tuple[str, float, Tuple[bool, str]]] = None
+        self._auth_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ #
+    @property
+    def provider_id(self) -> str:
+        return "anthropic"
+
+    @property
+    def display_name(self) -> str:
+        return "Claude (API Anthropic)"
+
+    @property
+    def description(self) -> str:
+        return "Claude Opus / Sonnet / Haiku avec votre clé API Anthropic (facturé au token)."
+
+    def is_configured(self) -> bool:
+        return bool(self.api_key)
+
+    def _client(self) -> Any:
+        if self._client_factory:
+            return self._client_factory(self.api_key)
+        return _import_sdk().Anthropic(api_key=self.api_key, max_retries=2)
+
+    def check_auth(self, timeout: int = 15) -> Tuple[bool, str]:
+        if not self.is_configured():
+            return False, "Clé API Anthropic non configurée."
+        with self._auth_lock:
+            cached = self._auth_cache
+            if cached and cached[0] == self.api_key and time.time() - cached[1] < _AUTH_CACHE_TTL:
+                return cached[2]
+        result = self._check_auth_now(timeout)
+        with self._auth_lock:
+            self._auth_cache = (self.api_key, time.time(), result)
+        return result
+
+    def _check_auth_now(self, timeout: int) -> Tuple[bool, str]:
+        anthropic = _import_sdk()
+        if anthropic is None and not self._client_factory:
+            return False, "Le SDK Python 'anthropic' n'est pas installé dans l'add-on."
+        try:
+            self._client().models.list(limit=1, timeout=timeout)
+            return True, "Clé API Anthropic valide."
+        except Exception as err:
+            if anthropic is not None and isinstance(err, anthropic.AuthenticationError):
+                return False, "Clé API Anthropic invalide."
+            if anthropic is not None and isinstance(err, anthropic.PermissionDeniedError):
+                return False, "Clé API Anthropic sans permission suffisante."
+            if anthropic is not None and isinstance(err, anthropic.APIConnectionError):
+                return False, "Impossible de joindre l'API Anthropic (réseau)."
+            return False, f"Vérification de la clé impossible : {err}"
+
+    def list_models(self) -> List[Dict[str, str]]:
+        return list(CLAUDE_MODELS)
+
+    def get_quota_status(self) -> Dict[str, Any]:
+        return {
+            "provider": self.provider_id,
+            "display_name": self.display_name,
+            "plan": "API Anthropic (facturation à l'usage)",
+            "is_authenticated": self.is_configured(),
+            "quota_type": "pay_as_you_go",
+            "summary": "Facturé au token sur votre compte Anthropic" if self.is_configured() else "Non configuré",
+            "note": "Suivi de consommation et limites : console.anthropic.com → Usage.",
+        }
+
+    # ------------------------------------------------------------------ #
+    def process_stream(
+        self,
+        prompt: str,
+        conversation_id: Optional[str] = None,
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
+        timeout: int = 300,
+        pre_prompt: Optional[str] = None,
+        on_proc_started: Optional[Callable[[Any], None]] = None,
+        cancel_event: Optional[Any] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        if not self.is_configured():
+            yield {"type": "error", "error": "Clé API Anthropic non configurée. Renseignez-la dans Paramètres → Fournisseur IA."}
+            return
+        anthropic = _import_sdk()
+        if anthropic is None and not self._client_factory:
+            yield {"type": "error", "error": "Le SDK Python 'anthropic' n'est pas installé dans l'add-on."}
+            return
+        client = self._client()
+
+        chosen_model = model if (model and model != "default" and model.startswith("claude-")) else self.default_model
+        yield {"type": "status", "message": f"Connexion à Claude ({chosen_model})..."}
+        yield {"type": "init", "conversation_id": conversation_id or "default"}
+
+        def cancelled() -> bool:
+            return bool(cancel_event and getattr(cancel_event, "is_set", lambda: False)())
+
+        request: Dict[str, Any] = {
+            "model": chosen_model,
+            "max_tokens": _MAX_TOKENS,
+            "system": build_system_prompt(pre_prompt),
+            "tools": _claude_tools(),
+            # Caches the stable prefix (tools + system + earlier turns) automatically.
+            "cache_control": {"type": "ephemeral"},
+        }
+        if effort in _EFFORTS:
+            request["output_config"] = {"effort": effort}
+        if chosen_model in _FALLBACK_MODELS:
+            # On a safety refusal, the API re-runs the request on a fallback model.
+            request["betas"] = [_FALLBACK_BETA]
+            request["fallbacks"] = "default"
+
+        messages: List[Dict[str, Any]] = history_to_messages(history) + [{"role": "user", "content": prompt}]
+        full_text = ""
+        usage_total: Dict[str, int] = {}
+        step_counter = 0
+        json_retries = 0
+        start = time.time()
+
+        rounds = 0
+        while rounds < _MAX_TOOL_ROUNDS:
+            if cancelled():
+                yield {"type": "cancelled", "message": "Génération interrompue par l'utilisateur"}
+                return
+            try:
+                with client.beta.messages.stream(messages=messages, timeout=timeout, **request) as stream:
+                    for event in stream:
+                        if cancelled():
+                            yield {"type": "cancelled", "message": "Génération interrompue par l'utilisateur"}
+                            return
+                        if event.type == "text":
+                            full_text += event.text
+                            yield {"type": "text_delta", "delta": event.text}
+                    final = stream.get_final_message()
+                json_retries = 0
+            except ValueError as err:
+                # Tool input JSON the SDK could not parse at all: re-issue the turn (bounded).
+                json_retries += 1
+                logger.warning("Unparseable tool input from Claude (%s), retry %d", err, json_retries)
+                if json_retries > _MAX_JSON_RETRIES:
+                    yield {"type": "error", "error": "Réponse d'outil illisible renvoyée par Claude."}
+                    return
+                continue
+            except Exception as err:
+                yield {"type": "error", "error": self._describe_error(err, anthropic)}
+                return
+
+            rounds += 1
+            for key, value in _usage_dict(final.usage).items():
+                usage_total[key] = usage_total.get(key, 0) + value
+
+            if final.stop_reason == "refusal":
+                if not full_text:
+                    msg = "Claude a refusé de répondre à cette demande."
+                    full_text = msg
+                    yield {"type": "text_delta", "delta": msg}
+                break
+
+            tool_uses = [b for b in final.content if getattr(b, "type", None) == "tool_use"]
+            if not tool_uses:
+                break
+            if final.stop_reason == "max_tokens":
+                yield {"type": "error", "error": "Réponse tronquée (limite de tokens atteinte) pendant un appel d'outil."}
+                return
+
+            # Pass the assistant turn back unchanged (thinking blocks included).
+            messages.append({"role": "assistant", "content": final.content})
+            results = []
+            for block in tool_uses:
+                args = block.input
+                if not _valid_tool_input(block.name, args):
+                    results.append({
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "is_error": True,
+                        "content": json.dumps({"INVALID_JSON": json.dumps(args, ensure_ascii=False)}),
+                    })
+                    continue
+                step_counter += 1
+                yield {"type": "tool_start", "tool": block.name, "parameters": args, "step_index": step_counter}
+                t0 = time.time()
+                output = execute_ha_tool(block.name, args)
+                output_str = json.dumps(output, ensure_ascii=False)
+                yield {
+                    "type": "tool_end",
+                    "tool": block.name,
+                    "duration": time.time() - t0,
+                    "output": output_str,
+                    "step_index": step_counter,
+                }
+                result: Dict[str, Any] = {"type": "tool_result", "tool_use_id": block.id, "content": output_str}
+                if isinstance(output, dict) and output.get("error"):
+                    result["is_error"] = True
+                results.append(result)
+            # All results of one turn go back in a single user message.
+            messages.append({"role": "user", "content": results})
+
+        yield {
+            "type": "done",
+            "response": full_text,
+            "duration_seconds": time.time() - start,
+            "usage": usage_total,
+        }
+
+    @staticmethod
+    def _describe_error(err: Exception, anthropic: Any) -> str:
+        if anthropic is not None:
+            if isinstance(err, anthropic.AuthenticationError):
+                return "Clé API Anthropic invalide ou révoquée."
+            if isinstance(err, anthropic.RateLimitError):
+                return "Limite de débit de l'API Anthropic atteinte, réessayez dans un instant."
+            if isinstance(err, anthropic.NotFoundError):
+                return "Modèle Claude introuvable pour cette clé."
+            if isinstance(err, anthropic.APIStatusError):
+                return f"Erreur de l'API Anthropic ({err.status_code}) : {err.message}"
+            if isinstance(err, anthropic.APIConnectionError):
+                return "Impossible de joindre l'API Anthropic (réseau)."
+        logger.exception("Unexpected Claude error: %s", err)
+        return f"Erreur Claude : {err}"

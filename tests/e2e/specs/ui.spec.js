@@ -181,8 +181,12 @@ test.describe('mobile', () => {
 
 test('works under a Home Assistant Ingress prefix', async ({ page }) => {
   const prefix = '/api/hassio_ingress/e2e-token/';
+  // Leave the page loaded by beforeEach first: its last requests may still be in flight.
+  await page.goto('about:blank');
   const requests = [];
-  page.on('request', (r) => requests.push(new URL(r.url()).pathname));
+  page.on('request', (r) => {
+    if (r.url().startsWith('http')) requests.push(new URL(r.url()).pathname);
+  });
   await page.goto(prefix);
   await expect(page.locator('#drawer-content .conv-item.active')).toHaveCount(1);
   await page.locator('#prompt-input').fill('Sous Ingress');
@@ -191,4 +195,48 @@ test('works under a Home Assistant Ingress prefix', async ({ page }) => {
   // Every module and API call went through the prefix.
   const local = requests.filter((p) => !p.startsWith(prefix));
   expect(local).toEqual([]);
+});
+
+test.describe('API-key providers', () => {
+  async function openProviderTab(page) {
+    await page.locator('#btn-open-settings').click();
+    await page.locator('.modal-tab[data-tab="tab-model"]').click();
+  }
+
+  function captureConfig(page) {
+    return page.waitForRequest((r) => r.url().endsWith('/api/providers/config') && r.method() === 'POST');
+  }
+
+  test('Claude: only its key box is shown, the key is sent then cleared', async ({ page }) => {
+    await openProviderTab(page);
+    await page.locator('#select-provider').selectOption('anthropic');
+    await expect(page.locator('#provider-config-anthropic')).toBeVisible();
+    await expect(page.locator('#provider-config-gemini')).toBeHidden();
+    await expect(page.locator('#provider-config-custom')).toBeHidden();
+
+    await page.locator('#input-anthropic-key').fill('sk-ant-e2e');
+    const selected = page.waitForRequest((r) => r.url().endsWith('/api/providers/select'));
+    const config = captureConfig(page);
+    await page.locator('#btn-save-settings').click();
+    expect((await selected).postDataJSON()).toEqual({ provider: 'anthropic' });
+    const body = (await config).postDataJSON();
+    expect(body.provider).toBe('anthropic');
+    expect(body.config.api_key).toBe('sk-ant-e2e');
+    await expect(page.locator('#input-anthropic-key')).toHaveValue(''); // secret not kept in the page
+  });
+
+  test('custom OpenAI-compatible endpoint sends url, key and free-text model', async ({ page }) => {
+    await openProviderTab(page);
+    await page.locator('#select-provider').selectOption('custom');
+    await expect(page.locator('#provider-config-custom')).toBeVisible();
+    await page.locator('#input-custom-url').fill('https://api.mistral.ai/v1');
+    await page.locator('#input-custom-key').fill('mistral-key');
+    await page.locator('#input-custom-model').fill('mistral-large-latest');
+    const config = captureConfig(page);
+    await page.locator('#btn-save-settings').click();
+    expect((await config).postDataJSON()).toEqual({
+      provider: 'custom',
+      config: { api_key: 'mistral-key', url: 'https://api.mistral.ai/v1', model: 'mistral-large-latest' },
+    });
+  });
 });

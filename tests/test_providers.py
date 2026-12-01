@@ -1,0 +1,470 @@
+"""Tests for the API-key providers (Claude, Gemini / OpenAI-compatible) and history.
+
+Network calls go to small local fake servers: no real key is ever used. The
+Claude tests drive the real ``anthropic`` SDK and are skipped when it is not
+installed (it is installed in CI and in the add-on image).
+"""
+
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from bridge.auth_manager import AuthManager  # noqa: E402
+from bridge.conversation_store import ConversationStore  # noqa: E402
+from bridge.providers.common import conversation_history, history_to_messages  # noqa: E402
+from bridge.providers.openai_compatible_provider import OpenAICompatibleProvider  # noqa: E402
+from bridge.turn_manager import TurnManager  # noqa: E402
+
+try:
+    import anthropic  # noqa: F401
+
+    HAS_SDK = True
+except ImportError:
+    HAS_SDK = False
+
+
+# --------------------------------------------------------------------------- #
+# Fake HTTP backend
+# --------------------------------------------------------------------------- #
+class FakeBackend:
+    """Records requests and answers with scripted responses, in order."""
+
+    def __init__(self) -> None:
+        self.requests: List[Dict[str, Any]] = []
+        self.responses: List[Callable[[BaseHTTPRequestHandler], None]] = []
+        self.get_handler: Optional[Callable[[BaseHTTPRequestHandler], None]] = None
+        backend = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                backend.requests.append({"method": "GET", "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}})
+                if backend.get_handler:
+                    backend.get_handler(self)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                backend.requests.append({"method": "POST", "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+                responder = backend.responses.pop(0)
+                responder(self)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def send_sse(handler: BaseHTTPRequestHandler, events: List[Tuple[Optional[str], Dict[str, Any]]], done: bool = False) -> None:
+    payload = ""
+    for name, data in events:
+        if name:
+            payload += f"event: {name}\n"
+        payload += f"data: {json.dumps(data)}\n\n"
+    if done:
+        payload += "data: [DONE]\n\n"
+    raw = payload.encode("utf-8")
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
+def send_json(handler: BaseHTTPRequestHandler, status: int, data: Dict[str, Any]) -> None:
+    raw = json.dumps(data).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
+# --------------------------------------------------------------------------- #
+# History helpers
+# --------------------------------------------------------------------------- #
+class TestHistory(unittest.TestCase):
+    def test_history_to_messages(self) -> None:
+        history = [
+            {"role": "assistant", "text": "🧹 [Synthèse...]"},  # leading assistant: dropped
+            {"role": "user", "text": "Allume la cuisine"},
+            {"role": "assistant", "text": "C'est fait."},
+            {"role": "assistant", "text": "Autre chose ?"},  # merged with the previous one
+            {"role": "user", "text": "   "},  # empty: dropped
+            {"role": "system", "text": "ignored"},
+        ]
+        self.assertEqual(
+            history_to_messages(history),
+            [
+                {"role": "user", "content": "Allume la cuisine"},
+                {"role": "assistant", "content": "C'est fait.\n\nAutre chose ?"},
+            ],
+        )
+
+    def test_history_ends_with_assistant_and_is_bounded(self) -> None:
+        many = [{"role": "user" if i % 2 == 0 else "assistant", "text": f"m{i}"} for i in range(50)]
+        msgs = history_to_messages(many)
+        self.assertLessEqual(len(msgs), 20)
+        self.assertEqual(msgs[0]["role"], "user")
+        self.assertEqual(msgs[-1]["role"], "assistant")  # the caller appends the new user prompt
+        # Unanswered user message (previous turn failed): padded so roles alternate.
+        msgs = history_to_messages([{"role": "user", "text": "a"}])
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant"])
+
+    def test_conversation_history_excludes_current_prompt(self) -> None:
+        conv = {"messages": [{"role": "user", "text": "Q1"}, {"role": "assistant", "text": "R1"}, {"role": "user", "text": "Q2"}]}
+        self.assertEqual([m["text"] for m in conversation_history(conv, "Q2")], ["Q1", "R1"])
+        self.assertEqual(conversation_history(None, "x"), [])
+
+
+# --------------------------------------------------------------------------- #
+# OpenAI-compatible provider (Gemini, Groq, custom...)
+# --------------------------------------------------------------------------- #
+def openai_text(text: str) -> Callable[[BaseHTTPRequestHandler], None]:
+    return lambda h: send_sse(h, [(None, {"choices": [{"delta": {"content": text}}]}),
+                                  (None, {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}})], done=True)
+
+
+def openai_tool_calls(calls: List[Tuple[str, str, Dict[str, Any]]]) -> Callable[[BaseHTTPRequestHandler], None]:
+    deltas = [
+        (None, {"choices": [{"delta": {"tool_calls": [
+            {"index": i, "id": cid, "function": {"name": name, "arguments": json.dumps(args)}}
+        ]}}]})
+        for i, (cid, name, args) in enumerate(calls)
+    ]
+    return lambda h: send_sse(h, deltas, done=True)
+
+
+class TestOpenAICompatibleProvider(unittest.TestCase):
+    def setUp(self) -> None:
+        self.backend = FakeBackend()
+        self.provider = OpenAICompatibleProvider(
+            provider_id="custom", display_name="Test", description="", base_url=self.backend.url + "/v1",
+            api_key="k", default_model="m1", live_models=True,
+        )
+        self.ctx = mock.patch("bridge.providers.common.get_ha_context_snippet", return_value="")
+        self.ctx.start()
+
+    def tearDown(self) -> None:
+        self.ctx.stop()
+        self.backend.close()
+
+    def run_stream(self, **kwargs: Any) -> List[Dict[str, Any]]:
+        return list(self.provider.process_stream(prompt="Et maintenant ?", **kwargs))
+
+    def test_history_and_system_prompt_are_sent(self) -> None:
+        self.backend.responses.append(openai_text("Réponse"))
+        events = self.run_stream(pre_prompt="Sois bref.", history=[
+            {"role": "user", "text": "Allume la cuisine"}, {"role": "assistant", "text": "C'est fait."},
+        ])
+        body = self.backend.requests[0]["body"]
+        self.assertEqual([m["role"] for m in body["messages"]], ["system", "user", "assistant", "user"])
+        self.assertTrue(body["messages"][0]["content"].startswith("Sois bref."))
+        self.assertEqual(body["messages"][-1]["content"], "Et maintenant ?")
+        self.assertEqual(body["model"], "m1")
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["response"], "Réponse")
+
+    def test_parallel_tool_calls_build_a_valid_history(self) -> None:
+        """Regression: the assistant message used to be appended once per tool call."""
+        self.backend.responses += [
+            openai_tool_calls([("c1", "ha_get_state", {"entity_id": "light.a"}),
+                               ("c2", "ha_get_state", {"entity_id": "light.b"})]),
+            openai_text("Les deux sont allumées."),
+        ]
+        with mock.patch("bridge.providers.openai_compatible_provider.execute_ha_tool", return_value={"state": "on"}) as tool:
+            events = self.run_stream()
+        self.assertEqual(tool.call_count, 2)
+        second = self.backend.requests[1]["body"]["messages"]
+        roles = [m["role"] for m in second]
+        self.assertEqual(roles, ["system", "user", "assistant", "tool", "tool"])
+        self.assertEqual([c["id"] for c in second[2]["tool_calls"]], ["c1", "c2"])
+        self.assertEqual([m["tool_call_id"] for m in second[3:]], ["c1", "c2"])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("tool")], ["tool_start", "tool_end"] * 2)
+
+    def test_live_model_list_for_gemini(self) -> None:
+        self.provider._provider_id = "gemini"
+        self.backend.get_handler = lambda h: send_json(h, 200, {"data": [
+            {"id": "models/gemini-x-pro"}, {"id": "models/text-embedding-004"}, {"id": "gemini-x-flash"},
+        ]})
+        ids = [m["id"] for m in self.provider.list_models()]
+        self.assertEqual(ids, ["gemini-x-flash", "gemini-x-pro"])
+        self.assertEqual(self.backend.requests[0]["headers"].get("authorization"), "Bearer k")
+        self.provider.list_models()  # cached: no second request
+        self.assertEqual(len(self.backend.requests), 1)
+
+    def test_keyless_custom_endpoint_is_configured(self) -> None:
+        p = OpenAICompatibleProvider("custom", "Local", "", base_url="http://localhost:1234/v1", key_required=False)
+        self.assertTrue(p.is_configured())
+        self.assertFalse(OpenAICompatibleProvider("custom", "x", "", base_url="", key_required=False).is_configured())
+
+
+# --------------------------------------------------------------------------- #
+# Claude provider (real SDK against a fake Messages API)
+# --------------------------------------------------------------------------- #
+def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = "claude-opus-5-5") -> Callable[[BaseHTTPRequestHandler], None]:
+    """Stream a Messages API response made of text and tool_use blocks."""
+    events: List[Tuple[Optional[str], Dict[str, Any]]] = [("message_start", {
+        "type": "message_start",
+        "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": [],
+                    "stop_reason": None, "stop_sequence": None,
+                    "usage": {"input_tokens": 100, "output_tokens": 1, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 0}},
+    })]
+    for i, block in enumerate(blocks):
+        if block["type"] == "text":
+            events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}))
+            for piece in (block["text"][: len(block["text"]) // 2], block["text"][len(block["text"]) // 2:]):
+                events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": piece}}))
+        else:
+            events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {
+                "type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}}))
+            events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {
+                "type": "input_json_delta", "partial_json": block["raw_input"]}}))
+        events.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
+    events.append(("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                                     "usage": {"output_tokens": 20}}))
+    events.append(("message_stop", {"type": "message_stop"}))
+    return lambda h: send_sse(h, events)
+
+
+@unittest.skipUnless(HAS_SDK, "anthropic SDK not installed")
+class TestAnthropicProvider(unittest.TestCase):
+    def setUp(self) -> None:
+        import anthropic
+
+        from bridge.providers.anthropic_provider import AnthropicProvider
+
+        self.backend = FakeBackend()
+        factory = lambda key: anthropic.Anthropic(api_key=key, base_url=self.backend.url, max_retries=0)  # noqa: E731
+        self.provider = AnthropicProvider(api_key="sk-ant-test", client_factory=factory)
+        self.ctx = mock.patch("bridge.providers.common.get_ha_context_snippet", return_value="")
+        self.ctx.start()
+
+    def tearDown(self) -> None:
+        self.ctx.stop()
+        self.backend.close()
+
+    def run_stream(self, **kwargs: Any) -> List[Dict[str, Any]]:
+        kwargs.setdefault("prompt", "Allume la cuisine")
+        return list(self.provider.process_stream(**kwargs))
+
+    def test_text_answer_request_shape(self) -> None:
+        self.backend.responses.append(claude_message([{"type": "text", "text": "Bonjour !"}], "end_turn"))
+        events = self.run_stream(effort="high", pre_prompt="Sois bref.", history=[
+            {"role": "user", "text": "Salut"}, {"role": "assistant", "text": "Bonjour."},
+        ])
+        req = self.backend.requests[0]
+        body = req["body"]
+        self.assertTrue(req["path"].startswith("/v1/messages"))
+        # SDK 2.x sends the key as a bearer token, older releases as x-api-key.
+        sent_key = req["headers"].get("x-api-key") or req["headers"].get("authorization", "").removeprefix("Bearer ")
+        self.assertEqual(sent_key, "sk-ant-test")
+        self.assertIn("server-side-fallback-2026-07-01", req["headers"].get("anthropic-beta", ""))
+        self.assertEqual(body["model"], "claude-opus-5-5")
+        self.assertEqual(body["fallbacks"], "default")
+        self.assertEqual(body["output_config"], {"effort": "high"})
+        self.assertEqual(body["cache_control"], {"type": "ephemeral"})
+        self.assertTrue(body["system"].startswith("Sois bref."))
+        self.assertEqual([t["name"] for t in body["tools"]], ["ha_get_state", "ha_call_service", "ha_search"])
+        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"]))
+        self.assertNotIn("thinking", body)  # adaptive by default on current models
+        self.assertNotIn("temperature", body)
+        self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
+
+        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "text_delta"), "Bonjour !")
+        done = events[-1]
+        self.assertEqual(done["type"], "done")
+        self.assertEqual(done["response"], "Bonjour !")
+        self.assertEqual(done["usage"]["input_tokens"], 150)  # uncached + cache read
+        self.assertEqual(done["usage"]["output_tokens"], 20)
+        self.assertEqual(done["usage"]["cache_read_input_tokens"], 50)
+
+    def test_haiku_has_no_fallback(self) -> None:
+        self.backend.responses.append(claude_message([{"type": "text", "text": "ok"}], "end_turn", "claude-haiku-5-5"))
+        self.run_stream(model="claude-haiku-5-5", effort="nonsense")
+        req = self.backend.requests[0]
+        self.assertEqual(req["body"]["model"], "claude-haiku-5-5")
+        self.assertNotIn("fallbacks", req["body"])
+        self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
+        self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
+
+    def test_tool_loop(self) -> None:
+        self.backend.responses += [
+            claude_message([{"type": "text", "text": "Je regarde."},
+                            {"type": "tool_use", "id": "toolu_1", "name": "ha_get_state", "raw_input": '{"entity_id": "light.cuisine"}'}],
+                           "tool_use"),
+            claude_message([{"type": "text", "text": " Elle est allumée."}], "end_turn"),
+        ]
+        with mock.patch("bridge.providers.anthropic_provider.execute_ha_tool", return_value={"state": "on"}) as tool:
+            events = self.run_stream()
+        tool.assert_called_once_with("ha_get_state", {"entity_id": "light.cuisine"})
+        second = self.backend.requests[1]["body"]["messages"]
+        self.assertEqual([m["role"] for m in second], ["user", "assistant", "user"])
+        self.assertEqual([b["type"] for b in second[1]["content"]], ["text", "tool_use"])
+        result = second[2]["content"][0]
+        self.assertEqual((result["type"], result["tool_use_id"]), ("tool_result", "toolu_1"))
+        self.assertEqual(json.loads(result["content"]), {"state": "on"})
+        types = [e["type"] for e in events]
+        self.assertLess(types.index("tool_start"), types.index("tool_end"))
+        self.assertEqual(events[-1]["response"], "Je regarde. Elle est allumée.")
+        self.assertEqual(events[-1]["usage"]["output_tokens"], 40)  # summed over both rounds
+
+    def test_invalid_tool_input_is_not_executed(self) -> None:
+        self.backend.responses += [
+            claude_message([{"type": "tool_use", "id": "toolu_1", "name": "ha_get_state", "raw_input": '{"entity_id": 42}'}], "tool_use"),
+            claude_message([{"type": "text", "text": "Désolé."}], "end_turn"),
+        ]
+        with mock.patch("bridge.providers.anthropic_provider.execute_ha_tool") as tool:
+            self.run_stream()
+        tool.assert_not_called()
+        result = self.backend.requests[1]["body"]["messages"][2]["content"][0]
+        self.assertTrue(result["is_error"])
+
+    def test_refusal_and_auth_error(self) -> None:
+        self.backend.responses.append(claude_message([], "refusal"))
+        events = self.run_stream()
+        self.assertIn("refusé", events[-1]["response"])
+
+        self.backend.responses.append(lambda h: send_json(h, 401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}))
+        events = self.run_stream()
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertIn("invalide", events[-1]["error"])
+
+    def test_cancel(self) -> None:
+        self.backend.responses.append(claude_message([{"type": "text", "text": "Long texte"}], "end_turn"))
+        cancel = threading.Event()
+        cancel.set()
+        events = self.run_stream(cancel_event=cancel)
+        self.assertEqual(events[-1]["type"], "cancelled")
+        self.assertEqual(self.backend.requests, [])  # cancelled before any call
+
+    def test_check_auth_is_cached(self) -> None:
+        self.backend.get_handler = lambda h: send_json(h, 200, {"data": [], "has_more": False, "first_id": None, "last_id": None})
+        self.assertEqual(self.provider.check_auth(), (True, "Clé API Anthropic valide."))
+        self.provider.check_auth()
+        self.assertEqual(len(self.backend.requests), 1)
+
+
+class TestAnthropicProviderWithoutKey(unittest.TestCase):
+    def test_not_configured(self) -> None:
+        from bridge.providers.anthropic_provider import AnthropicProvider
+
+        p = AnthropicProvider(api_key="")
+        self.assertFalse(p.is_configured())
+        self.assertFalse(p.check_auth()[0])
+        events = list(p.process_stream(prompt="x"))
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertEqual([m["id"] for m in p.list_models()], ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+
+
+# --------------------------------------------------------------------------- #
+# Factory & turn manager integration
+# --------------------------------------------------------------------------- #
+class TestFactory(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.options: Dict[str, Any] = {}
+        self.patch = mock.patch.object(AuthManager, "_read_addon_options", side_effect=lambda: self.options)
+        self.patch.start()
+        self.auth = AuthManager(config_dir=self.tmp)
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def factory(self) -> Any:
+        from bridge.providers.factory import ProviderFactory
+
+        agy = mock.Mock()
+        agy.list_models.return_value = []
+        agy.check_auth.return_value = (False, "non connecté")
+        agy.is_installed.return_value = False
+        return ProviderFactory(self.auth, agy)
+
+    def test_new_providers_and_key_precedence(self) -> None:
+        self.options = {"anthropic_api_key": "from-options", "provider": "anthropic"}
+        f = self.factory()
+        self.assertEqual(f.get_active_provider_id(), "anthropic")
+        self.assertEqual(f.get_provider("anthropic").api_key, "from-options")
+        f.update_provider_config("anthropic", {"api_key": "from-ui", "model": "claude-haiku-5-5"})
+        self.assertEqual(f.get_provider("anthropic").api_key, "from-ui")  # UI wins over add-on option
+        self.assertEqual(f.get_provider("anthropic").default_model, "claude-haiku-5-5")
+        ids = [p["id"] for p in f.list_providers()]
+        for pid in ("anthropic", "gemini", "custom"):
+            self.assertIn(pid, ids)
+        self.assertNotIn("from-ui", json.dumps(f.list_providers()))  # key never exposed
+
+    def test_custom_and_gemini_config(self) -> None:
+        f = self.factory()
+        f.update_provider_config("custom", {"url": "http://lmstudio:1234/v1/", "model": "qwen", "api_key": ""})
+        custom = f.get_provider("custom")
+        self.assertEqual((custom.base_url, custom.default_model), ("http://lmstudio:1234/v1", "qwen"))
+        self.assertTrue(custom.is_configured())
+        gemini = f.get_provider("gemini")
+        self.assertTrue(gemini.base_url.startswith("https://generativelanguage.googleapis.com/"))
+        self.assertFalse(gemini.is_configured())
+        f.update_provider_config("gemini", {"api_key": "AIza-test"})
+        self.assertTrue(f.get_provider("gemini").is_configured())
+
+
+class HistoryRecordingProvider:
+    provider_id = "rec"
+    display_name = "Recorder"
+    supports_history = True
+
+    def __init__(self) -> None:
+        self.calls: List[Dict[str, Any]] = []
+
+    def process_stream(self, prompt: str, **kwargs: Any):
+        self.calls.append({"prompt": prompt, **kwargs})
+        yield {"type": "text_delta", "delta": "ok"}
+        yield {"type": "done", "response": "ok", "usage": {}}
+
+
+class TestTurnManagerHistory(unittest.TestCase):
+    def test_history_passed_and_pre_prompt_not_inlined(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            store = ConversationStore(data_dir=tmp)
+            conv = store.create_conversation(title="t")
+            store.add_message(conv["id"], "user", "Q1")
+            store.add_message(conv["id"], "assistant", "R1")
+            store.add_message(conv["id"], "user", "Q2")
+            provider = HistoryRecordingProvider()
+            turn = TurnManager().start_turn(conv["id"], "Q2", agy_client=None, conv_store=store,
+                                            pre_prompt="Sois bref.", provider=provider)
+            for _ in range(100):
+                if turn.status != "running":
+                    break
+                time.sleep(0.02)
+            call = provider.calls[0]
+            self.assertEqual(call["prompt"], "Q2")  # no inline "[Consignes système...]"
+            self.assertEqual([m["text"] for m in call["history"]], ["Q1", "R1"])
+            self.assertEqual(call["pre_prompt"], "Sois bref.")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

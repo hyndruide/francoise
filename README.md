@@ -4,7 +4,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/hyndruide/francoise)](https://github.com/hyndruide/francoise/releases)
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/default)
 
-**Françoise** est un module complémentaire tout-en-un pour **Home Assistant** qui embarque des agents IA autonomes de dernière génération (**Google Antigravity `agy`**, **OpenAI Codex CLI `codex`**, **Groq**, **OpenRouter**, **Ollama**) tournant 24h/24 et 7j/7 directement sur votre box, sans nécessiter de PC allumé.
+**Françoise** est un module complémentaire tout-en-un pour **Home Assistant** qui embarque des agents IA autonomes de dernière génération (**Google Antigravity `agy`**, **OpenAI Codex CLI `codex`**, **Claude**, **Gemini**, **Groq**, **OpenRouter**, **Ollama** ou tout service compatible OpenAI) tournant 24h/24 et 7j/7 directement sur votre box, sans nécessiter de PC allumé.
 
 Grâce à son serveur **MCP natif (`ha-mcp`)** et à la connexion **Device Auth**, vous pouvez utiliser vos abonnements personnels (compte Google ou forfait ChatGPT Plus/Team/Pro) à **0 € de surcoût d'API par token** pour piloter votre maison, rechercher des entités et générer/modifier en direct vos cartes et dashboards Lovelace !
 
@@ -14,9 +14,14 @@ Grâce à son serveur **MCP natif (`ha-mcp`)** et à la connexion **Device Auth*
 
 - 🔵 **Google Antigravity (`agy`)** : Authentification Google OAuth, modèles Gemini (Flash, Pro, Claude).
 - 🟢 **OpenAI Codex CLI (`codex`)** : Connecté à votre compte personnel ChatGPT (Device Auth sans clé d'API, 0 € par token) ou clé OpenAI.
+- 🟠 **Claude (clé API Anthropic)** : Claude Opus 5.5, Sonnet 5.5 ou Haiku 5.5, facturé au token sur votre compte Anthropic.
+- 🔷 **Gemini (clé API Google AI Studio)** : modèles Gemini chargés depuis votre compte (palier gratuit limité, puis facturé au token).
 - ⚡ **Groq** : Modèles gratuits ultra-rapides (Llama 3.3 70B, ~500 tok/s).
 - 🌐 **OpenRouter** : Modèles gratuits (DeepSeek R1, Llama :free) ou premium.
 - 🦙 **Ollama** : Modèles 100 % locaux et privés sur votre réseau (Llama 3.2, Qwen 2.5).
+- 🧩 **Autre service compatible OpenAI** : Mistral, DeepSeek, API OpenAI, LM Studio, vLLM… (URL + clé + modèle).
+
+> Les fournisseurs à clé API (Claude, Gemini, Groq, OpenRouter, Ollama, personnalisé) reçoivent l'historique de la discussion et pilotent la maison via les outils Home Assistant (`ha_get_state`, `ha_call_service`, `ha_search`). Les clés se saisissent dans **Paramètres → Fournisseur IA & Modèle** ou dans les options de l'add-on ; elles ne sont jamais renvoyées par l'API.
 
 ---
 

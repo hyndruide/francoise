@@ -92,6 +92,15 @@ export function updateQuotaUi() {
   } else if (pid === 'ollama') {
     icon = '🦙';
     label = 'Ollama: Local';
+  } else if (pid === 'anthropic') {
+    icon = '🟠';
+    label = q.is_authenticated ? 'Claude: à l\'usage' : 'Claude: clé manquante';
+  } else if (pid === 'gemini') {
+    icon = '🔷';
+    label = q.is_authenticated ? 'Gemini: à l\'usage' : 'Gemini: clé manquante';
+  } else if (pid === 'custom') {
+    icon = '🧩';
+    label = q.is_authenticated ? 'API personnalisée' : 'API non configurée';
   }
 
   if (el.topbarQuotaIcon) el.topbarQuotaIcon.textContent = icon;

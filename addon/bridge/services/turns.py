@@ -3,7 +3,7 @@ and the Assist ``/api/process`` endpoint."""
 
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("chassitant.server")
 
@@ -18,13 +18,15 @@ def run_sync_turn(
     timeout: int,
     skip_permissions: bool,
     provider_pre_prompt: Optional[str] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run one turn to completion and return a normalized result.
 
     Keys: success, status, response, and when available conversation_id,
     duration_seconds, usage, error. ``prompt`` must already contain any
     injected system instructions; ``provider_pre_prompt`` is forwarded as-is to
-    non-agy providers that handle it natively.
+    non-agy providers that handle it natively. ``history`` is only sent to
+    providers with ``supports_history``.
     """
     if provider.provider_id == "agy":
         return agy_client.process(
@@ -42,6 +44,8 @@ def run_sync_turn(
     kwargs: Dict[str, Any] = {}
     if provider_pre_prompt is not None:
         kwargs["pre_prompt"] = provider_pre_prompt
+    if history is not None and getattr(provider, "supports_history", False):
+        kwargs["history"] = history
     try:
         for ev in provider.process_stream(
             prompt=prompt,

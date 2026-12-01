@@ -1,0 +1,69 @@
+"""Helpers shared by the API-key providers (Claude, Gemini, OpenAI-compatible)."""
+
+from typing import Any, Dict, List, Optional
+
+from bridge.providers.ha_tools import get_ha_context_snippet
+
+# Older turns beyond this are dropped from what is sent to the model; the
+# conversation "compact" action summarizes long threads anyway.
+MAX_HISTORY_MESSAGES = 20
+
+TOOLS_HINT = (
+    "Tu as accès à des outils pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search. "
+    "Utilise-les lorsque l'utilisateur te demande d'effectuer une action ou de vérifier un état."
+)
+
+
+def build_system_prompt(pre_prompt: Optional[str]) -> str:
+    """System prompt: user pre-prompt, then the pre-indexed HA inventory, then tool usage.
+
+    Kept free of timestamps or per-request values so it stays byte-identical
+    between turns (prompt caching).
+    """
+    parts: List[str] = []
+    if pre_prompt and pre_prompt.strip():
+        parts.append(pre_prompt.strip())
+    ctx = get_ha_context_snippet()
+    if ctx:
+        parts.append(
+            f"--- INVENTAIRE & CAPTEURS HOME ASSISTANT ACTUELS ---\n{ctx}\n"
+            "Utilise directement ces entités pour répondre ou piloter la maison."
+        )
+    parts.append(TOOLS_HINT)
+    return "\n\n".join(parts)
+
+
+def history_to_messages(history: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:
+    """Convert stored conversation messages into alternating user/assistant turns.
+
+    - keeps only the last MAX_HISTORY_MESSAGES non-empty messages,
+    - drops leading assistant messages (a conversation must start with the user),
+    - merges consecutive messages of the same role.
+    """
+    cleaned = [
+        {"role": m.get("role"), "content": str(m.get("text") or "").strip()}
+        for m in (history or [])
+        if m.get("role") in ("user", "assistant") and str(m.get("text") or "").strip()
+    ][-MAX_HISTORY_MESSAGES:]
+
+    while cleaned and cleaned[0]["role"] != "user":
+        cleaned.pop(0)
+
+    merged: List[Dict[str, str]] = []
+    for msg in cleaned:
+        if merged and merged[-1]["role"] == msg["role"]:
+            merged[-1]["content"] += "\n\n" + msg["content"]
+        else:
+            merged.append(dict(msg))
+    # The current prompt is appended by the caller as a user turn.
+    if merged and merged[-1]["role"] == "user":
+        merged.append({"role": "assistant", "content": "(pas de réponse)"})
+    return merged
+
+
+def conversation_history(conv: Optional[Dict[str, Any]], current_prompt: str) -> List[Dict[str, Any]]:
+    """Stored messages before the current prompt (which the send route already saved)."""
+    messages = list((conv or {}).get("messages", []))
+    if messages and messages[-1].get("role") == "user" and str(messages[-1].get("text", "")).strip() == current_prompt.strip():
+        messages = messages[:-1]
+    return messages

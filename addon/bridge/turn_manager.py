@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from bridge.providers.common import conversation_history
+
 logger = logging.getLogger("chassitant.turn_manager")
 
 # Context window reference table (in tokens)
@@ -458,9 +460,21 @@ class TurnManager:
         conv = conv_store.get_conversation(conv_id)
         target_agy_id = conv.get("agy_conversation_id") if conv else None
 
-        # Inject pre-prompt on first turn of conversation or when starting
+        # Stateless API providers get the history and the pre-prompt as a system
+        # prompt; CLI providers keep a session, so the pre-prompt is injected inline
+        # on the first turn only.
+        uses_history = bool(getattr(provider, "supports_history", False))
+        extra_kwargs: Dict[str, Any] = {}
+        if uses_history:
+            extra_kwargs["history"] = conversation_history(conv, prompt)
+
         effective_prompt = prompt
-        if pre_prompt and pre_prompt.strip() and (target_agy_id is None or len(conv.get("messages", [])) <= 1):
+        if (
+            not uses_history
+            and pre_prompt
+            and pre_prompt.strip()
+            and (target_agy_id is None or len(conv.get("messages", [])) <= 1)
+        ):
             effective_prompt = f"[Consignes système / Pré-prompt de l'utilisateur : {pre_prompt.strip()}]\n\n{prompt}"
             logger.info("Injected pre-prompt for first turn of conversation %s", conv_id)
 
@@ -484,6 +498,7 @@ class TurnManager:
                     pre_prompt=pre_prompt,
                     on_proc_started=turn.set_process,
                     cancel_event=turn._cancelled,
+                    **extra_kwargs,
                 )
             except TypeError:
                 stream_iter = provider.process_stream(
