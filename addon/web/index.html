@@ -199,7 +199,10 @@
             </button>
           </div>
 
+          <div id="attachment-previews" class="attachment-previews" style="display: none;"></div>
           <div class="chat-input-box">
+            <button id="btn-attach" class="btn-attach" type="button" title="Joindre une photo (ou collez / glissez une image)" aria-label="Joindre une photo">📎</button>
+            <input id="input-attach" type="file" accept="image/*" multiple hidden>
             <textarea
               id="prompt-input"
               class="chat-textarea"
@@ -549,7 +552,7 @@
         <!-- Tab 4: About -->
         <div id="tab-about" class="tab-pane">
           <div style="display: flex; flex-direction: column; gap: 12px;">
-            <h3>Françoise v1.8.33</h3>
+            <h3>Françoise v1.8.34</h3>
             <p class="form-help">
               Module autonome Home Assistant intégrant les agents IA (Google Antigravity, OpenAI Codex, Groq, OpenRouter, Ollama) et le serveur MCP Home Assistant.
             </p>

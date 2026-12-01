@@ -240,3 +240,56 @@ test.describe('API-key providers', () => {
     });
   });
 });
+
+test.describe('photos', () => {
+  // 2x2 red PNG.
+  const PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const photo = (name) => ({ name, mimeType: 'image/png', buffer: PNG });
+
+  test('attaches a photo, sends it, and shows it again after a reload', async ({ page }) => {
+    await newChat(page);
+    await page.locator('#input-attach').setInputFiles([photo('a.png'), photo('b.png')]);
+    await expect(page.locator('#attachment-previews .attachment-preview img')).toHaveCount(2);
+
+    // Remove one before sending.
+    await page.locator('#attachment-previews .attachment-remove').first().click();
+    await expect(page.locator('#attachment-previews .attachment-preview img')).toHaveCount(1);
+
+    const sent = page.waitForRequest((r) => r.url().endsWith('/send'));
+    await page.locator('#prompt-input').fill("C'est quoi ?");
+    await page.locator('#prompt-input').press('Enter');
+    const body = (await sent).postDataJSON();
+    expect(body.prompt).toBe("C'est quoi ?");
+    expect(body.images).toHaveLength(1);
+    expect(body.images[0]).toMatch(/^data:image\/jpeg;base64,/); // resized in the browser
+
+    await expect(page.locator('#attachment-previews')).toBeHidden();
+    const user = page.locator('#messages-list .message-row.user').last();
+    await expect(user.locator('.message-images img')).toHaveCount(1);
+    await expect(page.locator('#messages-list .message-row.assistant').last()).toContainText("C'est quoi ?");
+
+    // Stored server-side and served back.
+    await page.reload();
+    const img = page.locator('#messages-list .message-row.user .message-images img');
+    await expect(img).toHaveCount(1);
+    await expect.poll(() => img.evaluate((i) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
+
+    // Full-size viewer.
+    await img.click();
+    await expect(page.locator('.image-lightbox img')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.image-lightbox')).toHaveCount(0);
+  });
+
+  test('a photo can be sent without text', async ({ page }) => {
+    await newChat(page);
+    await page.locator('#input-attach').setInputFiles([photo('a.png')]);
+    await expect(page.locator('#attachment-previews .attachment-preview img')).toHaveCount(1);
+    await page.locator('#btn-send').click();
+    await expect(page.locator('#messages-list .message-row.user .message-images img')).toHaveCount(1);
+    await expect(page.locator('#messages-list .message-row.assistant').last()).toContainText('Voici une photo.');
+  });
+});

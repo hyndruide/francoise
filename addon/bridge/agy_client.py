@@ -262,6 +262,7 @@ class AgyClient:
         effort: Optional[str] = None,
         dangerously_skip_permissions: bool = True,
         timeout: int = 60,
+        add_dirs: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Execute a prompt using agy -p and return structured JSON result.
@@ -294,6 +295,9 @@ class AgyClient:
 
         if dangerously_skip_permissions:
             cmd.append("--dangerously-skip-permissions")
+
+        for extra_dir in add_dirs or []:
+            cmd.extend(["--add-dir", extra_dir])
 
         # Set 0s so agy waits until completion without premature turn cutoff
         cmd.extend(["--print-timeout", "0s"])
@@ -387,6 +391,7 @@ class AgyClient:
         timeout: int = 300,
         on_proc_started: Optional[Callable[[subprocess.Popen], None]] = None,
         cancel_event: Optional[Any] = None,
+        add_dirs: Optional[List[str]] = None,
     ) -> Iterator[Dict[str, Any]]:
         """
         Execute agy with --output-format stream-json and yield parsed events in real time.
@@ -426,6 +431,8 @@ class AgyClient:
 
         if dangerously_skip_permissions:
             cmd.append("--dangerously-skip-permissions")
+        for extra_dir in add_dirs or []:
+            cmd.extend(["--add-dir", extra_dir])
         cmd.extend(["--print-timeout", "0s"])
 
         logger.info("Starting agy stream turn (effort=%s): '%s...'", eff, prompt[:50])

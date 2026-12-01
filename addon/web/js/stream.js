@@ -3,6 +3,7 @@
  */
 
 import { INGRESS_PREFIX, apiCall } from './api.js';
+import { hasPendingImages, isProcessingImages, takePendingImages } from './attachments.js';
 import { getToolFriendlyName, renderMessageHtml, setupCodeBlockActions, updateChatView, updateContextGauge } from './chat.js';
 import { createNewConversation, updateConversationInList } from './conversations.js';
 import { openSettings } from './settings.js';
@@ -14,7 +15,12 @@ import { escapeHtml, scrollToBottom } from './utils.js';
 // ==========================================================================
 export async function sendMessage() {
   const prompt = el.promptInput.value.trim();
-  if (!prompt || state.isThinking) return;
+  if (state.isThinking) return;
+  if (isProcessingImages()) {
+    alert('Préparation de la photo en cours, réessayez dans un instant.');
+    return;
+  }
+  if (!prompt && !hasPendingImages()) return;
 
   // Check for quota / usage command: open dedicated quota view without posting to chat
   const cleanCmd = prompt.trim().toLowerCase();
@@ -31,6 +37,7 @@ export async function sendMessage() {
 
   const convId = state.activeConvId;
   localStorage.setItem('chassitant_active_conv', convId);
+  const images = takePendingImages();
 
   // Clear input and reset height
   el.promptInput.value = '';
@@ -44,6 +51,7 @@ export async function sendMessage() {
     role: 'user',
     text: prompt,
     created_at: Date.now() / 1000,
+    localImages: images,
   };
   if (!state.activeConversation.messages) {
     state.activeConversation.messages = [];
@@ -128,6 +136,7 @@ export async function sendMessage() {
       },
       body: JSON.stringify({
         prompt,
+        images,
         model: state.settings.model,
         effort: state.settings.effort,
         timeout: state.settings.timeout,

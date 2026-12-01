@@ -18,6 +18,9 @@ from bridge.turn_manager import TERMINAL_EVENT_TYPES, ActiveTurn
 
 logger = logging.getLogger("chassitant.server")
 
+# Chat images arrive base64-encoded in the JSON body (4 images of 5 MB max).
+MAX_BODY_BYTES = 32 * 1024 * 1024
+
 _CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
@@ -40,6 +43,21 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for k, v in _CORS_HEADERS.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(
+        self, status: Union[int, HTTPStatus], body: bytes, content_type: str, cache_seconds: int = 0
+    ) -> None:
+        """Send a binary response (e.g. a stored chat image)."""
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if cache_seconds:
+            self.send_header("Cache-Control", f"private, max-age={cache_seconds}")
         for k, v in _CORS_HEADERS.items():
             self.send_header(k, v)
         self.end_headers()
@@ -165,6 +183,14 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         # ttyd web terminal: raw proxy (reads the body itself), Ingress server only.
         if path.startswith("/terminal") and method in ("GET", "POST"):
             proxy_terminal(self, path)
+            return
+
+        if int(self.headers.get("Content-Length", 0) or 0) > MAX_BODY_BYTES:
+            self.close_connection = True  # the oversized body is not read
+            self.send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"success": False, "error": f"Requête trop volumineuse (maximum {MAX_BODY_BYTES // (1024 * 1024)} Mo)."},
+            )
             return
 
         # Always consume the body so a keep-alive connection stays in sync,

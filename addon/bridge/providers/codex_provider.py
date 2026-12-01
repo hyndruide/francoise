@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from bridge.attachments import mention_prompt
 from bridge.providers.base import BaseProvider
 
 logger = logging.getLogger("chassitant.providers.codex")
@@ -223,6 +224,7 @@ class CodexProvider(BaseProvider):
                 flags.append("--ephemeral")
             if re.search(r"(^|\s)--search\b", help_text):
                 flags.append("--search")  # live web search tool
+            self._supports_image_flag = bool(re.search(r"(^|\s)--image\b", help_text))
         except Exception as ex:
             logger.debug("Failed to query codex exec --help: %s", ex)
             flags.append("--dangerously-bypass-approvals-and-sandbox")
@@ -238,7 +240,9 @@ class CodexProvider(BaseProvider):
             flags = [f for f in flags if f not in self._BYPASS_FLAGS]
         return flags
 
-    def build_command(self, prompt: str, model: Optional[str] = None) -> List[str]:
+    def build_command(
+        self, prompt: str, model: Optional[str] = None, images: Optional[List[Dict[str, str]]] = None
+    ) -> List[str]:
         """Build the codex exec command list following the [OPTIONS] [PROMPT] syntax."""
         if not self.binary_path:
             raise RuntimeError("Binary path is not set")
@@ -248,7 +252,17 @@ class CodexProvider(BaseProvider):
         if model and model != "default":
             cmd.extend(["--model", model])
 
-        # The prompt MUST always be the last positional argument
+        if images:
+            if getattr(self, "_supports_image_flag", False):
+                cmd.append("--image=" + ",".join(img["path"] for img in images))
+            else:
+                # Older CLI: point the agent at the files (it can open images itself).
+                prompt = mention_prompt(prompt, images)
+
+        # The prompt MUST always be the last positional argument; "--" stops
+        # option parsing so the multi-value --image cannot swallow it.
+        if images:
+            cmd.append("--")
         cmd.append(prompt)
         return cmd
 
@@ -262,6 +276,7 @@ class CodexProvider(BaseProvider):
         pre_prompt: Optional[str] = None,
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {
@@ -277,7 +292,7 @@ class CodexProvider(BaseProvider):
         if pre_prompt and pre_prompt.strip():
             effective_prompt = f"[Consignes système : {pre_prompt.strip()}]\n\n{prompt}"
 
-        cmd = self.build_command(effective_prompt, model=model)
+        cmd = self.build_command(effective_prompt, model=model, images=images)
         logger.info("Launching Codex CLI command: %s (args=%d)", cmd[0], len(cmd))
         start_time = time.time()
 

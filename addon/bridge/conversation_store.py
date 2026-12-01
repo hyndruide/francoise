@@ -132,6 +132,7 @@ class ConversationStore:
         duration: Optional[float] = None,
         steps: Optional[List[Dict[str, Any]]] = None,
         usage: Optional[Dict[str, Any]] = None,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """Add a message to a conversation thread."""
         if conv_id not in self._conversations:
@@ -148,12 +149,14 @@ class ConversationStore:
             "steps": steps or [],
             "usage": usage,
         }
+        if images:
+            msg["images"] = images  # [{"id", "mime"}], files kept by AttachmentStore
         conv["messages"].append(msg)
         conv["updated_at"] = time.time()
 
         # Auto-generate title from the first user message if still default
         if conv.get("title") in ("Nouvelle discussion", None) and role == "user":
-            clean_title = text.strip().split("\n")[0][:40]
+            clean_title = text.strip().split("\n")[0][:40] or ("Photo" if images else "")
             if clean_title:
                 conv["title"] = clean_title
 

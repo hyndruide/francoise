@@ -423,6 +423,7 @@ class TurnManager:
         pre_prompt: Optional[str] = None,
         provider: Optional[Any] = None,
         skip_permissions: bool = True,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> ActiveTurn:
         """Start a new background turn for a conversation."""
         with self._lock:
@@ -436,7 +437,7 @@ class TurnManager:
         active_prov = provider or agy_client
         thread = threading.Thread(
             target=self._run_worker,
-            args=(turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt, skip_permissions),
+            args=(turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt, skip_permissions, images),
             daemon=True,
             name=f"TurnWorker-{conv_id[:8]}",
         )
@@ -455,8 +456,12 @@ class TurnManager:
         timeout: int,
         pre_prompt: Optional[str] = None,
         skip_permissions: bool = True,
+        images: Optional[List[Dict[str, str]]] = None,
     ) -> None:
-        """Worker thread executing the turn via provider stream."""
+        """Worker thread executing the turn via provider stream.
+
+        ``images`` ([{"path", "mime"}]) are the pictures attached to this prompt.
+        """
         conv = conv_store.get_conversation(conv_id)
         target_agy_id = conv.get("agy_conversation_id") if conv else None
 
@@ -467,6 +472,8 @@ class TurnManager:
         extra_kwargs: Dict[str, Any] = {}
         if uses_history:
             extra_kwargs["history"] = conversation_history(conv, prompt)
+        if images:
+            extra_kwargs["images"] = images
 
         effective_prompt = prompt
         if (

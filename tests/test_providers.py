@@ -5,6 +5,7 @@ Claude tests drive the real ``anthropic`` SDK and are skipped when it is not
 installed (it is installed in CI and in the add-on image).
 """
 
+import base64
 import io
 import json
 import os
@@ -187,6 +188,26 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         self.assertEqual(body["model"], "m1")
         self.assertEqual(events[-1]["type"], "done")
         self.assertEqual(events[-1]["response"], "Réponse")
+
+    def test_images_are_sent_as_content_parts(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            img = tmp / "a.png"
+            img.write_bytes(PNG_BYTES)
+            self.backend.responses.append(openai_text("Une prise."))
+            self.run_stream(images=[{"path": str(img), "mime": "image/png"}])
+            content = self.backend.requests[0]["body"]["messages"][-1]["content"]
+            self.assertEqual(content[0], {"type": "text", "text": "Et maintenant ?"})
+            self.assertEqual(content[1]["type"], "image_url")
+            self.assertEqual(content[1]["image_url"]["url"], PNG_DATA_URL)
+
+            # A model without vision: the error says so.
+            self.backend.responses.append(lambda h: send_json(h, 400, {"error": "image input not supported"}))
+            events = self.run_stream(images=[{"path": str(img), "mime": "image/png"}])
+            self.assertEqual(events[-1]["type"], "error")
+            self.assertIn("vision", events[-1]["error"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_parallel_tool_calls_build_a_valid_history(self) -> None:
         """Regression: the assistant message used to be appended once per tool call."""
@@ -375,6 +396,22 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual(done["usage"]["input_tokens"], 150)  # uncached + cache read
         self.assertEqual(done["usage"]["output_tokens"], 20)
         self.assertEqual(done["usage"]["cache_read_input_tokens"], 50)
+
+    def test_images_come_before_the_text(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            img = tmp / "a.png"
+            img.write_bytes(PNG_BYTES)
+            self.backend.responses.append(claude_message([{"type": "text", "text": "Une prise."}], "end_turn"))
+            self.run_stream(prompt="C'est quoi ?", images=[{"path": str(img), "mime": "image/png"}])
+            content = self.backend.requests[0]["body"]["messages"][-1]["content"]
+            self.assertEqual(content[0]["type"], "image")
+            self.assertEqual(content[0]["source"], {
+                "type": "base64", "media_type": "image/png", "data": base64.b64encode(PNG_BYTES).decode(),
+            })
+            self.assertEqual(content[1], {"type": "text", "text": "C'est quoi ?"})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_haiku_has_no_fallback(self) -> None:
         self.backend.responses.append(claude_message([{"type": "text", "text": "ok"}], "end_turn", "claude-haiku-5-5"))
@@ -590,6 +627,135 @@ class TestHaSearch(unittest.TestCase):
         self.assertIn("note", many)
         self.assertEqual(none["count"], 0)
         self.assertIn("note", none)
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+PNG_DATA_URL = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
+
+
+class TestAttachments(unittest.TestCase):
+    def setUp(self) -> None:
+        from bridge.attachments import AttachmentStore
+
+        self.tmp = Path(tempfile.mkdtemp())
+        self.store = AttachmentStore(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_save_resolve_find_delete(self) -> None:
+        refs = self.store.save_images("conv-1", [PNG_DATA_URL])
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0]["mime"], "image/png")
+        images = self.store.resolve("conv-1", refs)
+        self.assertEqual(Path(images[0]["path"]).read_bytes(), PNG_BYTES)
+        self.assertEqual(self.store.find("conv-1", refs[0]["id"])["mime"], "image/png")
+        self.assertIsNone(self.store.find("conv-2", refs[0]["id"]))
+        self.store.delete_conversation("conv-1")
+        self.assertEqual(self.store.resolve("conv-1", refs), [])
+
+    def test_validation(self) -> None:
+        from bridge.attachments import AttachmentError
+
+        bad = [
+            ["data:image/png;base64,aGVsbG8="],             # not a PNG
+            ["data:image/svg+xml;base64,PHN2Zz4="],         # SVG refused (scripts)
+            ["data:image/png;base64,@@@"],                  # bad base64
+            ["https://example.com/a.png"],                  # not a data URL
+            [PNG_DATA_URL] * 5,                             # too many
+            PNG_DATA_URL,                                   # not a list
+        ]
+        for images in bad:
+            with self.subTest(images=str(images)[:40]):
+                with self.assertRaises(AttachmentError):
+                    self.store.save_images("conv-1", images)
+        self.assertFalse((self.tmp / "attachments" / "conv-1").exists())  # nothing written
+        self.assertEqual(self.store.save_images("conv-1", None), [])
+        jpg = "data:image/jpg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0rest").decode()
+        self.assertEqual(self.store.save_images("conv-1", [jpg])[0]["mime"], "image/jpeg")
+
+    def test_path_traversal_is_neutralized(self) -> None:
+        refs = self.store.save_images("../evil", [PNG_DATA_URL])
+        self.assertTrue((self.tmp / "attachments" / "evil" / f"{refs[0]['id']}.png").is_file())
+        self.assertIsNone(self.store.path_for("conv", {"id": "../x", "mime": "image/png"}))
+
+    def test_history_shows_a_note_instead_of_old_photos(self) -> None:
+        msgs = history_to_messages([
+            {"role": "user", "text": "", "images": [{"id": "a", "mime": "image/png"}]},
+            {"role": "assistant", "text": "Une prise."},
+            {"role": "user", "text": "Et ça ?", "images": [{"id": "b", "mime": "image/png"}]},
+            {"role": "assistant", "text": "Un relais."},
+        ])
+        self.assertEqual(msgs[0], {"role": "user", "content": "[photo jointe]"})
+        self.assertEqual(msgs[2]["content"], "Et ça ?\n[photo jointe]")
+
+    def test_photo_without_text_is_not_repeated_in_history(self) -> None:
+        conv = {"messages": [
+            {"role": "user", "text": "Q1"}, {"role": "assistant", "text": "R1"},
+            {"role": "user", "text": "", "images": [{"id": "a", "mime": "image/png"}]},
+        ]}
+        self.assertEqual([m["text"] for m in conversation_history(conv, "Voici une photo.")], ["Q1", "R1"])
+
+    def test_agy_gets_file_mentions_and_workspace_dir(self) -> None:
+        from bridge.providers.agy_provider import AgyProvider
+
+        client = mock.Mock()
+        client.process_stream.return_value = iter([])
+        images = [{"path": "/data/attachments/c/abc.jpg", "mime": "image/jpeg"}]
+        AgyProvider(client).process_stream(prompt="C'est quoi ?", images=images)
+        kwargs = client.process_stream.call_args.kwargs
+        self.assertIn("@/data/attachments/c/abc.jpg", kwargs["prompt"])
+        self.assertTrue(kwargs["prompt"].startswith("C'est quoi ?"))
+        self.assertEqual(kwargs["add_dirs"], ["/data/attachments/c"])
+
+        AgyProvider(client).process_stream(prompt="Salut")
+        self.assertNotIn("add_dirs", client.process_stream.call_args.kwargs)
+
+    def test_agy_client_adds_workspace_dirs(self) -> None:
+        from bridge.agy_client import AgyClient
+
+        client = AgyClient(binary_path="/bin/agy")
+        with mock.patch.object(client, "is_installed", return_value=True), \
+                mock.patch("bridge.agy_client.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout='{"status": "SUCCESS", "response": "ok"}', stderr="")
+            client.process(prompt="p", add_dirs=["/data/attachments/c"])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--add-dir") + 1], "/data/attachments/c")
+
+    def test_codex_image_flag(self) -> None:
+        from bridge.providers.codex_provider import CodexProvider
+
+        codex = CodexProvider(binary_path="/bin/codex")
+        codex._cached_flags = []
+        images = [{"path": "/d/a.jpg", "mime": "image/jpeg"}, {"path": "/d/b.png", "mime": "image/png"}]
+        codex._supports_image_flag = True
+        cmd = codex.build_command("Décris", images=images)
+        self.assertEqual(cmd[-3:], ["--image=/d/a.jpg,/d/b.png", "--", "Décris"])
+
+        codex._supports_image_flag = False  # older CLI: paths in the prompt
+        cmd = codex.build_command("Décris", images=images)
+        self.assertNotIn("--image=/d/a.jpg,/d/b.png", cmd)
+        self.assertIn("/d/b.png", cmd[-1])
+
+        self.assertEqual(codex.build_command("Salut")[-1], "Salut")
+        self.assertNotIn("--", codex.build_command("Salut"))
+
+    def test_turn_manager_passes_images(self) -> None:
+        store = ConversationStore(data_dir=self.tmp)
+        conv = store.create_conversation(title="t")
+        store.add_message(conv["id"], "user", "Q", images=[{"id": "a", "mime": "image/png"}])
+        provider = HistoryRecordingProvider()
+        images = [{"path": "/x.png", "mime": "image/png"}]
+        turn = TurnManager().start_turn(conv["id"], "Q", agy_client=None, conv_store=store,
+                                        provider=provider, images=images)
+        for _ in range(100):
+            if turn.status != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(provider.calls[0]["images"], images)
+        self.assertEqual(provider.calls[0]["history"], [])
 
 
 class TestHaMcpLauncher(unittest.TestCase):
