@@ -592,6 +592,17 @@ class TestHaSearch(unittest.TestCase):
         self.assertIn("note", none)
 
 
+class TestHaMcpLauncher(unittest.TestCase):
+    def test_websocket_url_keeps_the_supervisor_proxy_path(self) -> None:
+        from bridge.ha_mcp_launcher import websocket_url
+
+        self.assertEqual(websocket_url("http://supervisor/core"), "ws://supervisor/core/websocket")
+        self.assertEqual(websocket_url("http://supervisor/core/"), "ws://supervisor/core/websocket")
+        self.assertEqual(websocket_url("http://homeassistant:8123"), "ws://homeassistant:8123/api/websocket")
+        self.assertEqual(websocket_url("https://ha.example.com/"), "wss://ha.example.com/api/websocket")
+        self.assertEqual(websocket_url("https://example.com/ha"), "wss://example.com/ha/api/websocket")
+
+
 class TestWebTools(unittest.TestCase):
     def test_parse_bing_results_decodes_redirect_links(self) -> None:
         import base64
