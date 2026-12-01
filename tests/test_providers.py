@@ -207,12 +207,22 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         self.provider._provider_id = "gemini"
         self.backend.get_handler = lambda h: send_json(h, 200, {"data": [
             {"id": "models/gemini-x-pro"}, {"id": "models/text-embedding-004"}, {"id": "gemini-x-flash"},
+            {"id": "models/gemini-3.8-live"}, {"id": "models/gemini-2.5-flash-preview-tts"},
+            {"id": "models/gemini-2.5-flash-native-audio-dialog"}, {"id": "models/gemini-2.5-flash-image"},
+            {"id": "models/gemini-embedding-001"},
         ]})
         ids = [m["id"] for m in self.provider.list_models()]
         self.assertEqual(ids, ["gemini-x-flash", "gemini-x-pro"])
         self.assertEqual(self.backend.requests[0]["headers"].get("authorization"), "Bearer k")
         self.provider.list_models()  # cached: no second request
         self.assertEqual(len(self.backend.requests), 1)
+
+    def test_gemini_live_model_falls_back_to_chat_model(self) -> None:
+        self.provider._provider_id = "gemini"
+        self.provider.default_model = "gemini-2.5-flash"
+        self.backend.responses.append(openai_text("ok"))
+        self.run_stream(model="gemini-3.8-live")
+        self.assertEqual(self.backend.requests[0]["body"]["model"], "gemini-2.5-flash")
 
     def test_keyless_custom_endpoint_is_configured(self) -> None:
         p = OpenAICompatibleProvider("custom", "Local", "", base_url="http://localhost:1234/v1", key_required=False)

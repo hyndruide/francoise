@@ -46,6 +46,15 @@ DEFAULT_MODELS: Dict[str, List[Dict[str, str]]] = {
 
 _MODELS_CACHE_TTL = 600.0
 
+# Gemini models that cannot serve chat/completions (generateContent): Live API
+# (WebSocket bidiGenerateContent only), audio, TTS, image generation, embeddings.
+_GEMINI_NON_CHAT_MARKERS = ("live", "native-audio", "tts", "image", "embedding")
+
+
+def is_gemini_chat_model(model_id: str) -> bool:
+    mid = (model_id or "").lower()
+    return mid.startswith("gemini") and not any(m in mid for m in _GEMINI_NON_CHAT_MARKERS)
+
 
 class OpenAICompatibleProvider(BaseProvider):
     """Handles communication with any OpenAI-compatible API endpoint."""
@@ -148,8 +157,8 @@ class OpenAICompatibleProvider(BaseProvider):
                 mid = mid[len("models/"):]
             if not mid:
                 continue
-            if self._provider_id == "gemini" and not mid.startswith("gemini"):
-                continue  # skip embedding / imagen / tts-only models
+            if self._provider_id == "gemini" and not is_gemini_chat_model(mid):
+                continue  # skip live / audio / tts / image / embedding models
             models.append({"id": mid, "name": item.get("display_name") or mid})
         models.sort(key=lambda m: m["id"])
         return models
@@ -252,6 +261,10 @@ class OpenAICompatibleProvider(BaseProvider):
             return
 
         chosen_model = model if (model and model != "default" and not model.startswith("claude-")) else self.default_model
+        if self._provider_id == "gemini" and not is_gemini_chat_model(chosen_model):
+            fallback = self.default_model if is_gemini_chat_model(self.default_model) else "gemini-2.5-flash"
+            logger.warning("Gemini model %s does not support chat completions, using %s", chosen_model, fallback)
+            chosen_model = fallback
 
         yield {"type": "status", "message": f"Connexion à {self.display_name} ({chosen_model})..."}
         yield {"type": "init", "conversation_id": conversation_id or "default"}
