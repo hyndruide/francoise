@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -220,6 +221,8 @@ class CodexProvider(BaseProvider):
 
             if "--ephemeral" in help_text:
                 flags.append("--ephemeral")
+            if re.search(r"(^|\s)--search\b", help_text):
+                flags.append("--search")  # live web search tool
         except Exception as ex:
             logger.debug("Failed to query codex exec --help: %s", ex)
             flags.append("--dangerously-bypass-approvals-and-sandbox")

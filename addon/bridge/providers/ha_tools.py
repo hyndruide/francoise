@@ -15,6 +15,8 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
+
 logger = logging.getLogger("chassitant.providers.ha_tools")
 
 
@@ -170,7 +172,9 @@ HA_TOOL_DEFINITIONS = [
 
 
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """Execute a Home Assistant tool call against Core REST API."""
+    """Execute a Home Assistant tool call against Core REST API (web tools are delegated)."""
+    if tool_name in WEB_TOOL_NAMES:
+        return execute_web_tool(tool_name, arguments)
     token = get_token()
     base_url = get_base_url()
 

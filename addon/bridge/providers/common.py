@@ -17,7 +17,10 @@ TOOLS_HINT = (
     "l'état actuel compte (vérification, ou juste après une action).\n"
     "- Quand il te faut plusieurs entités, appelle tous les outils dans le même tour, en parallèle.\n"
     "- ha_search ne sert qu'aux entités absentes de l'inventaire : une seule recherche avec un domaine et un mot-clé court. "
-    "Sans résultat, réponds avec ce que tu sais au lieu de multiplier les recherches."
+    "Sans résultat, réponds avec ce que tu sais au lieu de multiplier les recherches.\n"
+    "- Tu as aussi accès à Internet : web_search pour chercher une information (actualités, prix, horaires, "
+    "documentation, tout ce qui est récent ou hors de la maison), puis web_fetch pour lire une page trouvée. "
+    "N'utilise jamais Internet pour l'état de la maison. Cite tes sources (liens) quand tu t'appuies sur le web."
 )
 
 
