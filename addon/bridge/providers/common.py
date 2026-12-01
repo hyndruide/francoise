@@ -9,8 +9,15 @@ from bridge.providers.ha_tools import get_ha_context_snippet
 MAX_HISTORY_MESSAGES = 20
 
 TOOLS_HINT = (
-    "Tu as accès à des outils pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search. "
-    "Utilise-les lorsque l'utilisateur te demande d'effectuer une action ou de vérifier un état."
+    "Tu as accès à des outils pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search.\n"
+    "Règles :\n"
+    "- Si l'entité figure dans l'inventaire ci-dessus, utilise DIRECTEMENT son entity_id avec ha_get_state "
+    "ou ha_call_service. N'appelle JAMAIS ha_search pour une entité de l'inventaire.\n"
+    "- Les valeurs de l'inventaire datent de son dernier rafraîchissement : appelle ha_get_state seulement si "
+    "l'état actuel compte (vérification, ou juste après une action).\n"
+    "- Quand il te faut plusieurs entités, appelle tous les outils dans le même tour, en parallèle.\n"
+    "- ha_search ne sert qu'aux entités absentes de l'inventaire : une seule recherche avec un domaine et un mot-clé court. "
+    "Sans résultat, réponds avec ce que tu sais au lieu de multiplier les recherches."
 )
 
 

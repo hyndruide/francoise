@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import unicodedata
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -62,6 +63,23 @@ def get_base_url() -> str:
     return "http://supervisor/core"
 
 
+MAX_CONTEXT_CHARS = 16000
+MAX_SEARCH_RESULTS = 30
+
+
+def _fold(text: str) -> str:
+    """Lowercase, strip accents and turn '_' / '.' into spaces for matching."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return text.replace("_", " ").replace(".", " ")
+
+
+def entity_matches(query: str, entity_id: str, name: str) -> bool:
+    """Every word of the query appears in the entity id or name (accents ignored)."""
+    haystack = _fold(entity_id) + " " + _fold(name)
+    return all(word in haystack for word in _fold(query).split())
+
+
 def get_ha_context_snippet() -> str:
     """Read HA_CONTEXT.md if present to provide pre-indexed knowledge."""
     candidates = [
@@ -74,8 +92,8 @@ def get_ha_context_snippet() -> str:
             try:
                 content = c.read_text(encoding="utf-8").strip()
                 if content:
-                    # Limit to first 4000 characters to keep context compact
-                    return content[:4000]
+                    # ~4k tokens max: the generated inventory is usually well below.
+                    return content[:MAX_CONTEXT_CHARS]
             except Exception:
                 pass
     return ""
@@ -129,7 +147,10 @@ HA_TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "ha_search",
-            "description": "Recherche des entités Home Assistant par domaine (cover, light, climate, sensor, switch) ou par mot-clé.",
+            "description": (
+                "Recherche des entités Home Assistant par domaine et/ou mots-clés (accents ignorés, tous les mots doivent "
+                "correspondre). À n'utiliser QUE pour une entité absente de l'inventaire du prompt système."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -139,7 +160,7 @@ HA_TOOL_DEFINITIONS = [
                     },
                     "query": {
                         "type": "string",
-                        "description": "Mot-clé de recherche (ex: 'salon', 'température', 'cuisine').",
+                        "description": "Un ou deux mots-clés courts (ex: 'salon', 'bibliotheque temperature').",
                     },
                 },
             },
@@ -193,7 +214,7 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
 
         elif tool_name == "ha_search":
             domain_filter = (arguments.get("domain") or "").strip().lower()
-            query_filter = (arguments.get("query") or "").strip().lower()
+            query_filter = (arguments.get("query") or "").strip()
 
             url = f"{base_url}/api/states"
             req = urllib.request.Request(url, headers=headers)
@@ -208,19 +229,21 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
 
                 if domain_filter and dom != domain_filter:
                     continue
-                if query_filter:
-                    if query_filter not in eid.lower() and query_filter not in name.lower():
-                        continue
+                if query_filter and not entity_matches(query_filter, eid, name):
+                    continue
 
                 matched.append({
                     "entity_id": eid,
                     "name": name,
                     "state": st.get("state"),
                 })
-                if len(matched) >= 30:
-                    break
-
-            return {"count": len(matched), "entities": matched}
+            total = len(matched)
+            result: Dict[str, Any] = {"count": total, "entities": matched[:MAX_SEARCH_RESULTS]}
+            if total > MAX_SEARCH_RESULTS:
+                result["note"] = f"{total} résultats, {MAX_SEARCH_RESULTS} affichés : précise la recherche."
+            elif total == 0:
+                result["note"] = "Aucun résultat : essaie un seul mot-clé ou seulement le domaine."
+            return result
 
         else:
             return {"error": f"Outil inconnu : {tool_name}"}

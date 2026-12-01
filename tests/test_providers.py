@@ -5,6 +5,7 @@ Claude tests drive the real ``anthropic`` SDK and are skipped when it is not
 installed (it is installed in CI and in the add-on image).
 """
 
+import io
 import json
 import shutil
 import sys
@@ -521,6 +522,34 @@ class TestTurnManagerHistory(unittest.TestCase):
             self.assertEqual(call["pre_prompt"], "Sois bref.")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestHaSearch(unittest.TestCase):
+    def test_matching_ignores_accents_case_and_word_order(self) -> None:
+        from bridge.providers.ha_tools import entity_matches
+        eid, name = "climate.thermostat_bibliotheque", "Thermostat Bibliothèque"
+        self.assertTrue(entity_matches("bibliothèque", eid, name))
+        self.assertTrue(entity_matches("Bibliotheque thermostat", eid, name))
+        self.assertTrue(entity_matches("thermostat_bibliotheque", eid, name))
+        self.assertFalse(entity_matches("salon thermostat", eid, name))
+
+    def test_search_reports_totals_and_hints(self) -> None:
+        from bridge.providers import ha_tools
+        states = [{"entity_id": f"sensor.t{i}", "state": "20", "attributes": {"friendly_name": f"Température {i}"}}
+                  for i in range(40)]
+
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with mock.patch.object(ha_tools, "get_token", return_value="t"), \
+             mock.patch.object(ha_tools.urllib.request, "urlopen", side_effect=lambda *a, **k: Resp(json.dumps(states).encode())):
+            many = ha_tools.execute_ha_tool("ha_search", {"query": "temperature"})
+            none = ha_tools.execute_ha_tool("ha_search", {"domain": "light"})
+        self.assertEqual((many["count"], len(many["entities"])), (40, 30))
+        self.assertIn("note", many)
+        self.assertEqual(none["count"], 0)
+        self.assertIn("note", none)
 
 
 if __name__ == "__main__":
