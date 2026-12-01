@@ -1,3 +1,3 @@
 """Single source of truth for the bridge version reported by /api/status."""
 
-VERSION = "1.8.22"
+VERSION = "1.8.23"
