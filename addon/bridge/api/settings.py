@@ -1,0 +1,91 @@
+"""Settings, personalities and provider authentication routes."""
+
+from http import HTTPStatus
+from typing import Any, Dict
+
+from bridge.httpd.router import Request, Response, Router
+
+router = Router()
+
+
+def _settings_payload(auth: Any) -> Dict[str, Any]:
+    return {
+        "success": True,
+        "pre_prompt": auth.get_pre_prompt(),
+        "personality": auth.get_personality(),
+        "model": auth.get_default_model(),
+        "effort": auth.get_default_effort(),
+        "mcp_mode": auth.get_mcp_mode(),
+    }
+
+
+@router.route("GET", "/api/settings")
+def get_settings(req: Request) -> Response:
+    payload = _settings_payload(req.app.auth_manager)
+    payload["personalities"] = req.app.auth_manager.get_personalities()
+    return HTTPStatus.OK, payload
+
+
+@router.route("POST", "/api/settings")
+def update_settings(req: Request) -> Response:
+    auth = req.app.auth_manager
+    body = req.body
+    if "pre_prompt" in body:
+        auth.set_pre_prompt(str(body.get("pre_prompt", "")))
+    if "personality" in body:
+        auth.set_personality(str(body.get("personality", "none")))
+    if body.get("model"):
+        auth.set_default_model(str(body["model"]))
+    if body.get("effort"):
+        auth.set_default_effort(str(body["effort"]))
+    if body.get("mcp_mode"):
+        new_mode = str(body["mcp_mode"]).strip().lower()
+        auth.set_mcp_mode(new_mode)
+        req.app.mcp_manager.auto_configure_homeassistant_mcp(mode=new_mode)
+    return HTTPStatus.OK, _settings_payload(auth)
+
+
+@router.route("GET", "/api/personalities")
+def list_personalities(req: Request) -> Response:
+    return HTTPStatus.OK, {"success": True, "personalities": req.app.auth_manager.get_personalities()}
+
+
+def _provider_auth_payload(req: Request) -> Dict[str, Any]:
+    provider = req.app.provider_factory.get_active_provider()
+    auth_ok, auth_msg = provider.check_auth(timeout=5)
+    return {
+        "success": True,
+        "active_provider": provider.provider_id,
+        "provider_name": provider.display_name,
+        "authenticated": auth_ok,
+        "agy_authenticated": auth_ok if provider.provider_id == "agy" else None,
+        "message": auth_msg,
+    }
+
+
+# Public: only reports whether the active provider is logged in (used by the UI
+# before it knows the bridge token). Exposes no secret.
+@router.route("GET", "/api/auth/status", public=True)
+def auth_status(req: Request) -> Response:
+    return HTTPStatus.OK, _provider_auth_payload(req)
+
+
+@router.route("POST", "/api/auth/check")
+@router.route("POST", "/api/auth/verify")
+def auth_check(req: Request) -> Response:
+    payload = _provider_auth_payload(req)
+    payload["valid"] = True
+    return HTTPStatus.OK, payload
+
+
+@router.route("POST", "/api/auth/api-key")
+def save_api_key(req: Request) -> Response:
+    key = str(req.body.get("api_key") or "").strip()
+    if not key:
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": "Clé API requise"}
+    provider = req.app.provider_factory.get_active_provider()
+    if provider.provider_id in ("codex", "groq", "openrouter"):
+        req.app.provider_factory.update_provider_config(provider.provider_id, {"api_key": key})
+    req.app.auth_manager.set_gemini_api_key(key)
+    auth_ok, auth_msg = provider.check_auth(timeout=5)
+    return HTTPStatus.OK, {"success": True, "authenticated": auth_ok, "message": auth_msg}
