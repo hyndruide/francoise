@@ -69,4 +69,11 @@ COPY .agents/ /app/.agents/
 
 RUN chmod +x /app/run.sh /app/onboarding.sh
 
+# Replace the ha-mcp command with a launcher that fixes its WebSocket URL behind
+# the Supervisor proxy (dashboards and helpers need the WebSocket API).
+# Copied to its own folder so bridge modules (api, services...) can't shadow ha-mcp's imports.
+RUN install -D -m 644 /app/bridge/ha_mcp_launcher.py /usr/local/lib/ha-mcp-launcher/ha_mcp_launcher.py \
+    && printf '#!/bin/sh\nexec python3 /usr/local/lib/ha-mcp-launcher/ha_mcp_launcher.py "$@"\n' > /usr/local/bin/ha-mcp \
+    && chmod +x /usr/local/bin/ha-mcp
+
 CMD [ "/app/run.sh" ]
