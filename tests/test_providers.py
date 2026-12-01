@@ -204,6 +204,18 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         self.assertEqual([m["tool_call_id"] for m in second[3:]], ["c1", "c2"])
         self.assertEqual([e["type"] for e in events if e["type"].startswith("tool")], ["tool_start", "tool_end"] * 2)
 
+    def test_web_tools_are_offered_and_run(self) -> None:
+        self.backend.responses += [
+            openai_tool_calls([("c1", "web_search", {"query": "prix fioul"})]),
+            openai_text("Environ 1,10 €/L."),
+        ]
+        with mock.patch("bridge.providers.web_tools.web_search", return_value={"results": []}) as search:
+            events = self.run_stream()
+        search.assert_called_once_with("prix fioul")
+        names = [t["function"]["name"] for t in self.backend.requests[0]["body"]["tools"]]
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch"])
+        self.assertEqual(events[-1]["response"], "Environ 1,10 €/L.")
+
     def test_live_model_list_for_gemini(self) -> None:
         self.provider._provider_id = "gemini"
         self.backend.get_handler = lambda h: send_json(h, 200, {"data": [
@@ -294,9 +306,11 @@ def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = 
             events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}))
             for piece in (block["text"][: len(block["text"]) // 2], block["text"][len(block["text"]) // 2:]):
                 events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": piece}}))
+        elif block["type"] == "web_search_tool_result":
+            events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": block}))
         else:
             events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {
-                "type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}}))
+                "type": block["type"], "id": block["id"], "name": block["name"], "input": {}}}))
             events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {
                 "type": "input_json_delta", "partial_json": block["raw_input"]}}))
         events.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
@@ -344,8 +358,11 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual(body["output_config"], {"effort": "high"})
         self.assertEqual(body["cache_control"], {"type": "ephemeral"})
         self.assertTrue(body["system"].startswith("Sois bref."))
-        self.assertEqual([t["name"] for t in body["tools"]], ["ha_get_state", "ha_call_service", "ha_search"])
-        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"]))
+        self.assertEqual([t["name"] for t in body["tools"]],
+                         ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch"])
+        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:3]))
+        self.assertEqual([t["type"] for t in body["tools"][3:]], ["web_search_20260209", "web_fetch_20260209"])
+        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][3:]))
         self.assertNotIn("thinking", body)  # adaptive by default on current models
         self.assertNotIn("temperature", body)
         self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
@@ -366,6 +383,7 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("fallbacks", req["body"])
         self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
         self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
+        self.assertEqual([t.get("type") for t in req["body"]["tools"][3:]], ["web_search_20250305", "web_fetch_20250910"])
 
     def test_tool_loop(self) -> None:
         self.backend.responses += [
@@ -387,6 +405,27 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertLess(types.index("tool_start"), types.index("tool_end"))
         self.assertEqual(events[-1]["response"], "Je regarde. Elle est allumée.")
         self.assertEqual(events[-1]["usage"]["output_tokens"], 40)  # summed over both rounds
+
+    def test_web_search_pause_turn_is_resumed(self) -> None:
+        search = {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "raw_input": '{"query": "météo Paris"}'}
+        result = {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
+            {"type": "web_search_result", "title": "Météo Paris", "url": "https://meteo.example/paris",
+             "encrypted_content": "x", "page_age": None}]}
+        self.backend.responses += [
+            claude_message([search, result], "pause_turn"),
+            claude_message([{"type": "text", "text": "Il pleuvra."}], "end_turn"),
+        ]
+        with mock.patch("bridge.providers.anthropic_provider.execute_ha_tool") as tool:
+            events = self.run_stream(prompt="Quel temps demain ?")
+        tool.assert_not_called()  # server-side tool: nothing runs in the add-on
+        second = self.backend.requests[1]["body"]["messages"]
+        self.assertEqual([m["role"] for m in second], ["user", "assistant"])  # no extra "continue" message
+        self.assertEqual([b["type"] for b in second[1]["content"]], ["server_tool_use", "web_search_tool_result"])
+        start = next(e for e in events if e["type"] == "tool_start")
+        end = next(e for e in events if e["type"] == "tool_end")
+        self.assertEqual((start["tool"], start["parameters"]), ("web_search", {"query": "météo Paris"}))
+        self.assertEqual(json.loads(end["output"]), [{"title": "Météo Paris", "url": "https://meteo.example/paris"}])
+        self.assertEqual(events[-1]["response"], "Il pleuvra.")
 
     def test_invalid_tool_input_is_not_executed(self) -> None:
         self.backend.responses += [
@@ -550,6 +589,42 @@ class TestHaSearch(unittest.TestCase):
         self.assertIn("note", many)
         self.assertEqual(none["count"], 0)
         self.assertIn("note", none)
+
+
+class TestWebTools(unittest.TestCase):
+    def test_parse_bing_results_decodes_redirect_links(self) -> None:
+        import base64
+
+        from bridge.providers.web_tools import parse_bing_results
+        target = "https://meteofrance.com/paris"
+        u = "a1" + base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+        page = (
+            '<ol><li class="b_algo" data-id><div class="b_tpcn"><a class="tilk" href="x">logo</a></div>'
+            f'<h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u={u}&amp;ntb=1">M&#233;t&#233;o <strong>Paris</strong></a></h2>'
+            '<div class="b_caption"><p class="b_lineclamp2">Pr&#233;visions du jour …Lire la suite</p></div></li>'
+            '<li class="b_algo"><h2><a href="https://example.org/">Direct</a></h2></li></ol>'
+        )
+        self.assertEqual(parse_bing_results(page), [
+            {"title": "Météo Paris", "url": target, "snippet": "Prévisions du jour…"},
+            {"title": "Direct", "url": "https://example.org/", "snippet": ""},
+        ])
+
+    def test_parse_ddg_results(self) -> None:
+        from bridge.providers.web_tools import parse_ddg_results
+        page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1">A &amp; B</a>'
+                '<a class="result__snippet" href="#">Extrait <b>ici</b></a>')
+        self.assertEqual(parse_ddg_results(page), [{"title": "A & B", "url": "https://example.com/a", "snippet": "Extrait ici"}])
+
+    def test_fetch_refuses_local_network(self) -> None:
+        from bridge.providers.web_tools import execute_web_tool
+        for url in ("http://127.0.0.1:8123/api/states", "http://192.168.1.1/", "http://localhost/", "file:///etc/passwd"):
+            self.assertIn("error", execute_web_tool("web_fetch", {"url": url}), url)
+
+    def test_ha_tool_dispatch_needs_no_ha_token(self) -> None:
+        from bridge.providers import ha_tools
+        with mock.patch.object(ha_tools, "get_token", return_value=None), \
+             mock.patch("bridge.providers.web_tools.web_search", return_value={"results": [1]}):
+            self.assertEqual(ha_tools.execute_ha_tool("web_search", {"query": "x"}), {"results": [1]})
 
 
 if __name__ == "__main__":

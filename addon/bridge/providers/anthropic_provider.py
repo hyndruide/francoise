@@ -1,7 +1,8 @@
 """Claude provider (Anthropic API key) using the official ``anthropic`` Python SDK.
 
 Streams the answer, runs the Home Assistant tools (ha_get_state, ha_call_service,
-ha_search) in a manual tool loop, and sends the conversation history so Claude
+ha_search) in a manual tool loop, gives Claude Anthropic's server-side web search
+and web fetch tools, and sends the conversation history so Claude
 remembers earlier turns.
 """
 
@@ -37,8 +38,66 @@ _MAX_JSON_RETRIES = 2
 _AUTH_CACHE_TTL = 300.0
 
 
-def _claude_tools() -> List[Dict[str, Any]]:
-    """Home Assistant tools in Messages API format (from the shared OpenAI-style definitions)."""
+# Anthropic-hosted internet tools. The dynamic-filtering variants need Opus /
+# Sonnet; other models (Haiku) get the basic ones.
+_DYNAMIC_WEB_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+_WEB_MAX_USES = 5
+_MAX_PAUSE_TURNS = 5
+
+
+def _web_tools(model: str) -> List[Dict[str, Any]]:
+    dynamic = model in _DYNAMIC_WEB_MODELS
+    return [
+        {
+            "type": "web_search_20260209" if dynamic else "web_search_20250305",
+            "name": "web_search",
+            "max_uses": _WEB_MAX_USES,
+            "user_location": {"type": "approximate", "country": "FR", "timezone": "Europe/Paris"},
+        },
+        {
+            "type": "web_fetch_20260209" if dynamic else "web_fetch_20250910",
+            "name": "web_fetch",
+            "max_uses": _WEB_MAX_USES,
+            "max_content_tokens": 20000,
+        },
+    ]
+
+
+def _server_tool_events(content: List[Any], step_counter: int) -> Tuple[List[Dict[str, Any]], int]:
+    """UI events for the web searches/fetches Claude ran server-side during one response."""
+    results = {
+        getattr(b, "tool_use_id", None): b
+        for b in content
+        if getattr(b, "type", "") in ("web_search_tool_result", "web_fetch_tool_result")
+    }
+    events: List[Dict[str, Any]] = []
+    for block in content:
+        if getattr(block, "type", None) != "server_tool_use":
+            continue
+        step_counter += 1
+        events.append({"type": "tool_start", "tool": block.name, "parameters": block.input, "step_index": step_counter})
+        res = results.get(block.id)
+        res_content = getattr(res, "content", None)
+        if isinstance(res_content, list):
+            output: Any = [{"title": getattr(r, "title", ""), "url": getattr(r, "url", "")} for r in res_content]
+        elif res_content is not None and getattr(res_content, "error_code", None):
+            output = {"error": res_content.error_code}
+        elif res_content is not None:
+            output = {"url": getattr(res_content, "url", "")}
+        else:
+            output = {}
+        events.append({
+            "type": "tool_end",
+            "tool": block.name,
+            "duration": 0.0,
+            "output": json.dumps(output, ensure_ascii=False),
+            "step_index": step_counter,
+        })
+    return events, step_counter
+
+
+def _claude_tools(model: str = DEFAULT_CLAUDE_MODEL) -> List[Dict[str, Any]]:
+    """Home Assistant tools in Messages API format (from the shared OpenAI-style definitions) + web tools."""
     tools = []
     for d in HA_TOOL_DEFINITIONS:
         fn = d["function"]
@@ -49,7 +108,7 @@ def _claude_tools() -> List[Dict[str, Any]]:
             # Stream tool inputs as generated; inputs are validated below before running.
             "eager_input_streaming": True,
         })
-    return tools
+    return tools + _web_tools(model)
 
 
 def _valid_tool_input(name: str, args: Any) -> bool:
@@ -209,7 +268,7 @@ class AnthropicProvider(BaseProvider):
             "model": chosen_model,
             "max_tokens": _MAX_TOKENS,
             "system": build_system_prompt(pre_prompt),
-            "tools": _claude_tools(),
+            "tools": _claude_tools(chosen_model),
             # Caches the stable prefix (tools + system + earlier turns) automatically.
             "cache_control": {"type": "ephemeral"},
         }
@@ -228,6 +287,7 @@ class AnthropicProvider(BaseProvider):
         start = time.time()
 
         rounds = 0
+        pauses = 0
         while rounds < _MAX_TOOL_ROUNDS:
             if cancelled():
                 yield {"type": "cancelled", "message": "Génération interrompue par l'utilisateur"}
@@ -265,6 +325,17 @@ class AnthropicProvider(BaseProvider):
                     full_text = msg
                     yield {"type": "text_delta", "delta": msg}
                 break
+
+            web_events, step_counter = _server_tool_events(final.content, step_counter)
+            for ev in web_events:
+                yield ev
+
+            if final.stop_reason == "pause_turn" and pauses < _MAX_PAUSE_TURNS:
+                # Long server-side web loop: send the turn back as-is, the API resumes it.
+                pauses += 1
+                rounds -= 1
+                messages.append({"role": "assistant", "content": final.content})
+                continue
 
             tool_uses = [b for b in final.content if getattr(b, "type", None) == "tool_use"]
             if not tool_uses:

@@ -21,7 +21,9 @@ Grâce à son serveur **MCP natif (`ha-mcp`)** et à la connexion **Device Auth*
 - 🦙 **Ollama** : Modèles 100 % locaux et privés sur votre réseau (Llama 3.2, Qwen 2.5).
 - 🧩 **Autre service compatible OpenAI** : Mistral, DeepSeek, API OpenAI, LM Studio, vLLM… (URL + clé + modèle).
 
-> Les fournisseurs à clé API (Claude, Gemini, Groq, OpenRouter, Ollama, personnalisé) reçoivent l'historique de la discussion et pilotent la maison via les outils Home Assistant (`ha_get_state`, `ha_call_service`, `ha_search`). Les clés se saisissent dans **Paramètres → Fournisseur IA & Modèle** ou dans les options de l'add-on ; elles ne sont jamais renvoyées par l'API.
+> Les fournisseurs à clé API (Claude, Gemini, Groq, OpenRouter, Ollama, personnalisé) reçoivent l'historique de la discussion et pilotent la maison via les outils Home Assistant (`ha_get_state`, `ha_call_service`, `ha_search`).
+>
+> 🌐 **Accès Internet** : ces fournisseurs peuvent aussi chercher sur le web (`web_search`) et lire une page (`web_fetch`) — actualités, prix, horaires, documentation… Claude utilise la recherche web native d'Anthropic (facturée ~10 $ / 1 000 recherches en plus des tokens) ; les autres passent par une recherche Bing intégrée à l'add-on, sans clé ni surcoût. Les adresses du réseau local sont bloquées pour `web_fetch`. Codex active sa recherche web (`--search`) si la CLI installée la propose. Les clés se saisissent dans **Paramètres → Fournisseur IA & Modèle** ou dans les options de l'add-on ; elles ne sont jamais renvoyées par l'API.
 
 ---
 
