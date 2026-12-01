@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import urllib.request
+import uuid
 import urllib.error
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -163,6 +164,38 @@ class OpenAICompatibleProvider(BaseProvider):
         models.sort(key=lambda m: m["id"])
         return models
 
+    @staticmethod
+    def _accumulate_tool_call(
+        tc: Dict[str, Any],
+        calls: Dict[int, Dict[str, Any]],
+        open_by_index: Dict[int, Dict[str, Any]],
+    ) -> None:
+        """Merge one streamed tool_call delta.
+
+        OpenAI streams a call as several deltas sharing an index (id and name on
+        the first one only). Gemini sends each call whole, often all with
+        index 0 (or none): a new id or a second name means a new call.
+        """
+        idx = tc.get("index", 0)
+        fn = tc.get("function") or {}
+        tc_id = tc.get("id")
+        current = open_by_index.get(idx)
+        is_new = (
+            current is None
+            or (tc_id and tc_id != current["id"])
+            or (fn.get("name") and current["name"])
+        )
+        if is_new:
+            current = {"id": tc_id or f"call_{uuid.uuid4().hex[:12]}", "name": "", "arguments": ""}
+            calls[len(calls)] = current
+            open_by_index[idx] = current
+        if fn.get("name"):
+            current["name"] += fn["name"]
+        if fn.get("arguments"):
+            current["arguments"] += fn["arguments"]
+        if tc.get("extra_content"):
+            current["extra_content"] = tc["extra_content"]
+
     def get_quota_status(self) -> Dict[str, Any]:
         """Fetch quota and credit balance for OpenAI-compatible providers."""
         pid = self._provider_id
@@ -313,6 +346,7 @@ class OpenAICompatibleProvider(BaseProvider):
             )
 
             tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
+            open_by_index: Dict[int, Dict[str, Any]] = {}
             turn_text_delta = ""
 
             try:
@@ -352,20 +386,8 @@ class OpenAICompatibleProvider(BaseProvider):
                             yield {"type": "text_delta", "delta": content}
 
                         # Accumulate tool calls if any
-                        tool_calls = delta.get("tool_calls", [])
-                        for tc in tool_calls:
-                            idx = tc.get("index", 0)
-                            if idx not in tool_calls_accumulator:
-                                tool_calls_accumulator[idx] = {
-                                    "id": tc.get("id", f"call_{int(time.time()*1000)}"),
-                                    "name": "",
-                                    "arguments": "",
-                                }
-                            fn = tc.get("function", {})
-                            if fn.get("name"):
-                                tool_calls_accumulator[idx]["name"] += fn["name"]
-                            if fn.get("arguments"):
-                                tool_calls_accumulator[idx]["arguments"] += fn["arguments"]
+                        for tc in delta.get("tool_calls") or []:
+                            self._accumulate_tool_call(tc, tool_calls_accumulator, open_by_index)
 
             except urllib.error.HTTPError as http_err:
                 err_text = ""
@@ -406,11 +428,15 @@ class OpenAICompatibleProvider(BaseProvider):
                 except Exception:
                     t_args = {}
 
-                assistant_msg["tool_calls"].append({
+                call_msg: Dict[str, Any] = {
                     "id": t_id,
                     "type": "function",
                     "function": {"name": t_name, "arguments": t_args_str},
-                })
+                }
+                if tc.get("extra_content"):
+                    # Gemini 3 thought signatures must be sent back with the call.
+                    call_msg["extra_content"] = tc["extra_content"]
+                assistant_msg["tool_calls"].append(call_msg)
 
                 step_counter += 1
                 yield {

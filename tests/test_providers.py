@@ -217,6 +217,29 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         self.provider.list_models()  # cached: no second request
         self.assertEqual(len(self.backend.requests), 1)
 
+    def test_gemini_parallel_tool_calls_with_same_index(self) -> None:
+        """Gemini sends each call whole with index 0: they must not be concatenated."""
+        sig = {"google": {"thought_signature": "sig1"}}
+        self.backend.responses += [
+            lambda h: send_sse(h, [
+                (None, {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "g1", "extra_content": sig, "function": {
+                    "name": "ha_get_state", "arguments": json.dumps({"entity_id": "light.a"})}}]}}]}),
+                (None, {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "g2", "function": {
+                    "name": "ha_get_state", "arguments": json.dumps({"entity_id": "light.b"})}}]}}]}),
+                (None, {"choices": [{"delta": {"tool_calls": [{"function": {
+                    "name": "ha_get_state", "arguments": json.dumps({"entity_id": "light.c"})}}]}}]}),
+            ], done=True),
+            openai_text("OK"),
+        ]
+        with mock.patch("bridge.providers.openai_compatible_provider.execute_ha_tool", return_value={"state": "on"}) as tool:
+            self.run_stream()
+        self.assertEqual(tool.call_count, 3)
+        calls = self.backend.requests[1]["body"]["messages"][2]["tool_calls"]
+        self.assertEqual([c["function"]["name"] for c in calls], ["ha_get_state"] * 3)
+        self.assertEqual(len({c["id"] for c in calls}), 3)
+        self.assertEqual(calls[0]["extra_content"], sig)
+        self.assertEqual(json.loads(calls[2]["function"]["arguments"]), {"entity_id": "light.c"})
+
     def test_gemini_live_model_falls_back_to_chat_model(self) -> None:
         self.provider._provider_id = "gemini"
         self.provider.default_model = "gemini-2.5-flash"
