@@ -15,7 +15,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from bridge.providers.ha_mcp_tools import execute_config_tool, get_config_tool_definitions, is_config_tool
+from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, is_config_tool
 from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
 
 logger = logging.getLogger("chassitant.providers.ha_tools")
@@ -174,7 +174,7 @@ HA_TOOL_DEFINITIONS = [
 
 def get_tool_definitions() -> List[Dict[str, Any]]:
     """Home Assistant tools: read/control ones + ha-mcp configuration tools when available."""
-    return HA_TOOL_DEFINITIONS + get_config_tool_definitions()
+    return HA_TOOL_DEFINITIONS + get_config_tool_definitions(wait=TURN_WAIT)
 
 
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

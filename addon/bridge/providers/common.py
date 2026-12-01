@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
-from bridge.providers.ha_mcp_tools import get_config_tool_definitions
+from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions
 from bridge.providers.ha_tools import get_ha_context_snippet
 
 # Older turns beyond this are dropped from what is sent to the model; the
@@ -10,7 +10,7 @@ from bridge.providers.ha_tools import get_ha_context_snippet
 MAX_HISTORY_MESSAGES = 20
 
 TOOLS_HINT = (
-    "Tu as accès à des outils pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search.\n"
+    "Outils de base pour piloter Home Assistant : ha_get_state, ha_call_service, ha_search (la liste complète de tes outils est celle fournie avec la requête).\n"
     "Règles :\n"
     "- Si l'entité figure dans l'inventaire ci-dessus, utilise DIRECTEMENT son entity_id avec ha_get_state "
     "ou ha_call_service. N'appelle JAMAIS ha_search pour une entité de l'inventaire.\n"
@@ -52,7 +52,7 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
             "Utilise directement ces entités pour répondre ou piloter la maison."
         )
     parts.append(TOOLS_HINT)
-    if get_config_tool_definitions():
+    if get_config_tool_definitions(wait=TURN_WAIT):
         parts.append(CONFIG_TOOLS_HINT)
     return "\n\n".join(parts)
 

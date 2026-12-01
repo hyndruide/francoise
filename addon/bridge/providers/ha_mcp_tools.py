@@ -19,16 +19,21 @@ import queue
 import shutil
 import subprocess
 import threading
+from collections import deque
 import time
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("chassitant.providers.ha_mcp")
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
-START_TIMEOUT = 60.0
+# ha-mcp imports a lot of Python: on a Raspberry Pi / HA Green it can take well
+# over a minute to answer "initialize" (75 s measured on a user's box).
+START_TIMEOUT = 300.0
+LIST_TIMEOUT = 60.0
+TURN_WAIT = 20.0  # how long a chat turn waits for ha-mcp still starting
 CALL_TIMEOUT = 90.0
 MAX_RESULT_CHARS = 20000
-RETRY_AFTER = 300.0  # after a failed start, don't make every turn wait on ha-mcp
+RETRY_AFTER = 60.0  # after a failed start, retry in the background no sooner than this
 
 # Exposed ha-mcp tools, in a fixed order (stable prompt prefix for caching),
 # with the description sent to the model.
@@ -104,6 +109,8 @@ class McpStdioClient:
         self._next_id = 0
         self._lock = threading.Lock()  # protects ids, pending and stdin writes
         self._start_lock = threading.Lock()
+        self.stderr_tail: "deque[str]" = deque(maxlen=15)
+        self._stderr_thread: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------------ #
     def _alive(self) -> bool:
@@ -118,19 +125,30 @@ class McpStdioClient:
                 self.command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 env=self.env,
                 bufsize=1,
             )
             threading.Thread(target=self._read_loop, args=(self._proc,), daemon=True).start()
+            self._stderr_thread = threading.Thread(target=self._drain_stderr, args=(self._proc,), daemon=True)
+            self._stderr_thread.start()
+            started = time.time()
             self._request("initialize", {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
                 "clientInfo": {"name": "francoise", "version": "1"},
             }, START_TIMEOUT)
             self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            logger.info("ha-mcp ready in %.1f s", time.time() - started)
+
+    def _drain_stderr(self, proc: subprocess.Popen) -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            line = line.strip()
+            if line and not line.startswith(("│", "╭", "╰")):  # skip the FastMCP banner box
+                self.stderr_tail.append(line[:300])
 
     def _read_loop(self, proc: subprocess.Popen) -> None:
         assert proc.stdout is not None
@@ -181,7 +199,7 @@ class McpStdioClient:
     # ------------------------------------------------------------------ #
     def list_tools(self) -> List[Dict[str, Any]]:
         self._ensure_started()
-        return list(self._request("tools/list", {}, START_TIMEOUT).get("tools") or [])
+        return list(self._request("tools/list", {}, LIST_TIMEOUT).get("tools") or [])
 
     def call_tool(self, name: str, arguments: Dict[str, Any], timeout: float = CALL_TIMEOUT) -> Dict[str, Any]:
         self._ensure_started()
@@ -197,7 +215,9 @@ class McpStdioClient:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        for stream in (proc.stdin, proc.stdout):
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)  # keep the last error lines for the log
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 if stream:
                     stream.close()
@@ -210,6 +230,8 @@ _client: Optional[McpStdioClient] = None
 _definitions: Optional[List[Dict[str, Any]]] = None
 _defs_lock = threading.Lock()
 _last_failure = 0.0
+_loader: Optional[threading.Thread] = None
+_loaded = threading.Event()
 
 
 def _ha_mcp_command() -> Optional[List[str]]:
@@ -235,6 +257,9 @@ def _get_client() -> Optional[McpStdioClient]:
         "HOMEASSISTANT_TOKEN": token,
         "ENABLE_MANDATORY_BPS": "false",
         "ENABLE_STRICT_MANDATORY_BPS": "false",
+        # FastMCP: skip the PyPI update check and the banner at startup.
+        "FASTMCP_CHECK_FOR_UPDATES": "off",
+        "FASTMCP_SHOW_CLI_BANNER": "false",
     })
     _client = McpStdioClient(command, env)
     return _client
@@ -255,29 +280,51 @@ def build_definitions(server_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return defs
 
 
-def get_config_tool_definitions() -> List[Dict[str, Any]]:
-    """Curated ha-mcp tools, or [] when ha-mcp or the HA token is unavailable (cached once found)."""
+def _load_definitions() -> None:
+    """Start ha-mcp and read its tools (runs in a background thread)."""
     global _definitions, _last_failure
-    if _definitions is not None:
-        return _definitions
-    if time.time() - _last_failure < RETRY_AFTER:
-        return []
-    with _defs_lock:
-        if _definitions is not None:
-            return _definitions
+    try:
         client = _get_client()
         if client is None:
-            return []
+            return
         try:
             defs = build_definitions(client.list_tools())
         except Exception as err:
-            logger.warning("ha-mcp tools unavailable: %s", err)
-            _last_failure = time.time()
             client.close()
-            return []
+            tail = " | ".join(client.stderr_tail) or "aucune sortie d'erreur"
+            logger.warning("ha-mcp tools unavailable: %s (ha-mcp: %s)", err, tail)
+            _last_failure = time.time()
+            return
         logger.info("ha-mcp configuration tools enabled: %s", ", ".join(d["function"]["name"] for d in defs))
         _definitions = defs
-        return defs
+    finally:
+        _loaded.set()
+
+
+def _start_loading() -> threading.Event:
+    """Start a background load unless one is running or failed recently; return its event."""
+    global _loaded, _loader
+    with _defs_lock:
+        running = _loader is not None and _loader.is_alive()
+        if not running and _definitions is None and time.time() - _last_failure >= RETRY_AFTER:
+            _loaded = threading.Event()
+            _loader = threading.Thread(target=_load_definitions, daemon=True, name="ha-mcp-loader")
+            _loader.start()
+        return _loaded
+
+
+def get_config_tool_definitions(wait: float = 0.0) -> List[Dict[str, Any]]:
+    """Curated ha-mcp tools, or [] while ha-mcp is starting or unavailable.
+
+    Never blocks longer than ``wait`` seconds: a slow ha-mcp start must not hold
+    up a chat turn. Once loaded, the list is cached for the process lifetime.
+    """
+    if _definitions is not None:
+        return _definitions
+    event = _start_loading()
+    if wait > 0:
+        event.wait(wait)
+    return _definitions or []
 
 
 def is_config_tool(name: str) -> bool:
@@ -317,4 +364,4 @@ def execute_config_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
 
 def warm_up() -> None:
     """Start ha-mcp in the background so the first chat turn does not wait for it."""
-    threading.Thread(target=get_config_tool_definitions, daemon=True, name="ha-mcp-warmup").start()
+    _start_loading()
