@@ -102,6 +102,10 @@ def main() -> None:
     print("🔌 Configuration automatique du serveur MCP Home Assistant...", flush=True)
     mcp_ok, mcp_msg = mcp_mgr.auto_configure_homeassistant_mcp()
     print(f"   -> {mcp_msg}", flush=True)
+    if mcp_ok:
+        from bridge.providers.ha_mcp_tools import warm_up
+
+        warm_up()  # config tools (automations, scripts, dashboards) for the API-key providers
 
     auth_ok, auth_msg = agy_cli.check_auth(timeout=5)
     print(f"🔐 Statut Google Antigravity : {auth_msg}", flush=True)

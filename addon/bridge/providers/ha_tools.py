@@ -15,6 +15,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.ha_mcp_tools import execute_config_tool, get_config_tool_definitions, is_config_tool
 from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
 
 logger = logging.getLogger("chassitant.providers.ha_tools")
@@ -171,10 +172,17 @@ HA_TOOL_DEFINITIONS = [
 ]
 
 
+def get_tool_definitions() -> List[Dict[str, Any]]:
+    """Home Assistant tools: read/control ones + ha-mcp configuration tools when available."""
+    return HA_TOOL_DEFINITIONS + get_config_tool_definitions()
+
+
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a Home Assistant tool call against Core REST API (web tools are delegated)."""
     if tool_name in WEB_TOOL_NAMES:
         return execute_web_tool(tool_name, arguments)
+    if is_config_tool(tool_name):
+        return execute_config_tool(tool_name, arguments)
     token = get_token()
     base_url = get_base_url()
 
