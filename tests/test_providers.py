@@ -7,6 +7,7 @@ installed (it is installed in CI and in the add-on image).
 
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -628,7 +629,9 @@ class TestWebTools(unittest.TestCase):
 
 
 FAKE_MCP_SERVER = r"""
-import json, sys
+import json, os, sys, time
+time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
+print("Importing...", file=sys.stderr, flush=True)
 TOOLS = [
     {"name": "ha_config_set_script", "description": "long upstream text", "inputSchema": {"type": "object",
         "additionalProperties": False, "required": ["script_id", "config"], "properties": {
@@ -661,11 +664,14 @@ class TestHaMcpTools(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         script = Path(self.tmp) / "fake_mcp.py"
         script.write_text(FAKE_MCP_SERVER, encoding="utf-8")
+        self.script = script
         self.client = ha_mcp_tools.McpStdioClient([sys.executable, str(script)], env={})
         self.patches = [
             mock.patch.object(ha_mcp_tools, "_client", self.client),
             mock.patch.object(ha_mcp_tools, "_definitions", None),
             mock.patch.object(ha_mcp_tools, "_last_failure", 0.0),
+            mock.patch.object(ha_mcp_tools, "_loader", None),
+            mock.patch.object(ha_mcp_tools, "_loaded", threading.Event()),
         ]
         for p in self.patches:
             p.start()
@@ -677,7 +683,7 @@ class TestHaMcpTools(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_only_curated_tools_with_simplified_schemas(self) -> None:
-        defs = self.m.get_config_tool_definitions()
+        defs = self.m.get_config_tool_definitions(wait=10)
         self.assertEqual([d["function"]["name"] for d in defs], ["ha_config_set_script"])  # no remove, no overview
         fn = defs[0]["function"]
         self.assertTrue(fn["description"].startswith("Crée ou remplace un script"))
@@ -699,6 +705,26 @@ class TestHaMcpTools(unittest.TestCase):
         self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_config_set_script"])
         with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
             self.assertIn("ha_config_set_automation", build_system_prompt(None))
+
+    def test_slow_start_does_not_block_turns(self) -> None:
+        slow = self.m.McpStdioClient([sys.executable, str(self.script)], env={**os.environ, "FAKE_START_DELAY": "1.5"})
+        with mock.patch.object(self.m, "_client", slow):
+            t0 = time.time()
+            self.assertEqual(self.m.get_config_tool_definitions(wait=0.2), [])  # still starting
+            self.assertLess(time.time() - t0, 1.0)
+            self.assertEqual(len(self.m.get_config_tool_definitions(wait=10)), 1)  # same load, now ready
+            self.assertIn("Importing...", list(slow.stderr_tail))
+        slow.close()
+
+    def test_failed_start_is_logged_with_stderr_and_retried_later(self) -> None:
+        broken = self.m.McpStdioClient([sys.executable, "-c", "import sys; print('ImportError: boom', file=sys.stderr)"], env={})
+        with mock.patch.object(self.m, "_client", broken), self.assertLogs("chassitant.providers.ha_mcp", "WARNING") as logs:
+            self.assertEqual(self.m.get_config_tool_definitions(wait=10), [])
+        self.assertIn("ImportError: boom", logs.output[0])
+        self.assertGreater(self.m._last_failure, 0)
+        loader = self.m._loader
+        self.m._start_loading()
+        self.assertIs(self.m._loader, loader)  # no new attempt before RETRY_AFTER
 
     def test_unavailable_ha_mcp_means_no_tools_and_no_hint(self) -> None:
         from bridge.providers.common import build_system_prompt
