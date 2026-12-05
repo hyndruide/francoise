@@ -122,8 +122,10 @@ test('settings: personality preview, save and persistence', async ({ page }) => 
 });
 
 test('notes tab edits the house notes', async ({ page }) => {
+  const loaded = page.waitForResponse((r) => r.url().endsWith('/api/notes'));
   await page.locator('#btn-open-settings').click();
   await page.locator('.modal-tab[data-tab="tab-notes"]').click();
+  await loaded;
   const input = page.locator('#input-notes');
   await expect(input).toHaveValue('');
   await expect(page.locator('#btn-save-notes')).toBeDisabled();
@@ -166,6 +168,42 @@ test('memory tab adds and deletes a document', async ({ page }) => {
   await expect(page.locator('#docs-list')).toContainText('Aucun document');
 });
 
+test('draws mermaid diagrams and charts once the reply is complete', async ({ page }) => {
+  await newChat(page);
+  await page.locator('#prompt-input').fill('Fais un schéma');
+  await page.locator('#prompt-input').press('Enter');
+  const last = page.locator('#messages-list .message-row.assistant').last();
+
+  const diagram = last.locator('.visual-mermaid');
+  await expect(diagram.locator('.mermaid-figure svg')).toBeVisible({ timeout: 15000 });
+  await expect(diagram.locator('.mermaid-figure')).toContainText('Vanne 3 voies');
+
+  const charts = last.locator('.visual-chart');
+  await expect(charts).toHaveCount(3);
+  const line = charts.nth(0);
+  await expect(line.locator('.visual-title')).toHaveText('Température du ballon');
+  await expect(line.locator('.uplot canvas')).toBeVisible();
+  const plot = line.locator('.u-over');
+  await plot.scrollIntoViewIfNeeded();
+  const box = await plot.boundingBox();
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2);
+  await expect(line.locator('.chart-tooltip')).toContainText('54 °C');
+  const bars = charts.nth(1);
+  await expect(bars.locator('.chart-bar')).toHaveCount(6);
+  await expect(bars.locator('.chart-legend')).toContainText('Chauffage');
+  await bars.locator('[data-action="table"]').click();
+  await expect(bars.locator('.chart-table')).toContainText('12,98');
+  // A broken spec shows the error and its code instead of a chart.
+  await expect(charts.nth(2).locator('.visual-error')).toContainText('data');
+  await expect(charts.nth(2).locator('.code-block-container')).toBeVisible();
+
+  // Code toggle, and drawn diagrams survive a reload (rendered from history).
+  await diagram.locator('[data-action="code"]').click();
+  await expect(diagram.locator('.code-block-container')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#messages-list .visual-mermaid .mermaid-figure svg').last()).toBeVisible({ timeout: 15000 });
+});
+
 test('inventory tab shows counts and filters entities', async ({ page }) => {
   await page.locator('#btn-open-inventory-drawer').click();
   await expect(page.locator('#tab-inventory')).toHaveClass(/active/);
@@ -186,7 +224,9 @@ test('effort toggle cycles through levels', async ({ page }) => {
 });
 
 test('/usage command opens the provider tab instead of sending', async ({ page }) => {
-  const rows = await page.locator('#messages-list .message-row').count();
+  // A new chat: the selected conversation's messages may still be loading otherwise.
+  await newChat(page);
+  const rows = 0;
   await page.locator('#prompt-input').fill('/usage');
   await page.locator('#prompt-input').press('Enter');
   await expect(page.locator('#settings-modal')).toHaveClass(/active/);

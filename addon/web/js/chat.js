@@ -5,6 +5,7 @@
 import { renderMessageFilesHtml, renderMessageImagesHtml } from './attachments.js';
 import { el, state } from './state.js';
 import { copyToClipboard, escapeHtml, formatTime, formatTokens, scrollToBottom } from './utils.js';
+import { renderVisuals } from './visuals.js';
 
 // ==========================================================================
 // Chat View & Messages Rendering
@@ -256,8 +257,12 @@ export function renderMessageHtml(msg) {
   `;
 }
 
-export function setupCodeBlockActions(container) {
-  // Wrap code blocks and add copy buttons & syntax highlighting
+/**
+ * Wrap code blocks with a copy button and syntax highlighting, then draw the
+ * ```mermaid / ```chart blocks. ``streaming``: the message is still being
+ * written, so those blocks may be incomplete and are left as code for now.
+ */
+export function setupCodeBlockActions(container, { streaming = false } = {}) {
   const preBlocks = container.querySelectorAll('pre');
   preBlocks.forEach((pre) => {
     if (pre.parentElement.classList.contains('code-block-container')) return;
@@ -270,8 +275,9 @@ export function setupCodeBlockActions(container) {
 
     const header = document.createElement('div');
     header.className = 'code-block-header';
+    const visualLang = lang === 'mermaid' || lang === 'chart';
     header.innerHTML = `
-      <span>${lang}</span>
+      <span>${visualLang && streaming ? `${lang} — dessiné à la fin de la réponse` : lang}</span>
       <button class="btn-copy-code" title="Copier le code">📋 Copier</button>
     `;
 
@@ -302,4 +308,5 @@ export function setupCodeBlockActions(container) {
       }
     });
   });
+  if (!streaming) renderVisuals(container);
 }
