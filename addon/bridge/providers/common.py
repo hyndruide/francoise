@@ -28,6 +28,17 @@ TOOLS_HINT = (
 )
 
 
+# Only for Claude, which has Anthropic's code execution sandbox.
+CODE_EXECUTION_HINT = (
+    "Tu disposes aussi d'un bac à sable Python (code_execution), isolé : il n'a accès ni à la maison, "
+    "ni à Home Assistant, ni à Internet. Utilise-le pour tout calcul qui n'est pas immédiat (sommes, moyennes, "
+    "coûts et tarifs, consommations, conversions d'unités, dates et durées, statistiques) plutôt que de "
+    "calculer de tête. Récupère d'abord les données nécessaires avec tes outils Home Assistant ou web, puis "
+    "écris-les dans le script. Donne le résultat en clair à l'utilisateur, sans lui montrer le code sauf s'il "
+    "le demande. Les fichiers créés restent disponibles pour la suite de la conversation."
+)
+
+
 CONFIG_TOOLS_HINT = (
     "Tu peux aussi CONFIGURER Home Assistant toi-même, sans demander à l'utilisateur de le faire : "
     "créer ou modifier des automatisations (ha_config_set_automation), des scripts (ha_config_set_script), "

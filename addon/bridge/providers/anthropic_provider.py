@@ -1,9 +1,13 @@
 """Claude provider (Anthropic API key) using the official ``anthropic`` Python SDK.
 
 Streams the answer, runs the Home Assistant tools (ha_get_state, ha_call_service,
-ha_search) in a manual tool loop, gives Claude Anthropic's server-side web search
-and web fetch tools, and sends the conversation history so Claude
+ha_search) in a manual tool loop, gives Claude Anthropic's server-side web search,
+web fetch and code execution tools, and sends the conversation history so Claude
 remembers earlier turns.
+
+Code execution runs in Anthropic's sandbox (no access to the house, the add-on
+or the internet): Claude uses it for calculations. Its container is reused for
+the rest of the conversation, so files and results stay available.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from bridge.providers.base import BaseProvider
-from bridge.providers.common import build_system_prompt, claude_user_content, history_to_messages
+from bridge.providers.common import CODE_EXECUTION_HINT, build_system_prompt, claude_user_content, history_to_messages
 from bridge.providers.ha_mcp_tools import is_config_tool
 from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 
@@ -45,6 +49,17 @@ _DYNAMIC_WEB_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
 _WEB_MAX_USES = 5
 _MAX_PAUSE_TURNS = 5
 
+# Anthropic-hosted Python sandbox. Free in requests that also carry the web tools.
+_CODE_EXECUTION_TOOL = {"type": "code_execution_20260521", "name": "code_execution"}
+_SERVER_RESULT_TYPES = (
+    "web_search_tool_result",
+    "web_fetch_tool_result",
+    "bash_code_execution_tool_result",
+    "text_editor_code_execution_tool_result",
+)
+_MAX_CODE_OUTPUT_CHARS = 2000
+_MAX_CONTAINERS = 200  # conversations whose sandbox container is remembered
+
 
 def _web_tools(model: str) -> List[Dict[str, Any]]:
     dynamic = model in _DYNAMIC_WEB_MODELS
@@ -65,11 +80,11 @@ def _web_tools(model: str) -> List[Dict[str, Any]]:
 
 
 def _server_tool_events(content: List[Any], step_counter: int) -> Tuple[List[Dict[str, Any]], int]:
-    """UI events for the web searches/fetches Claude ran server-side during one response."""
+    """UI events for the server-side tools (web, code execution) Claude ran during one response."""
     results = {
         getattr(b, "tool_use_id", None): b
         for b in content
-        if getattr(b, "type", "") in ("web_search_tool_result", "web_fetch_tool_result")
+        if getattr(b, "type", "") in _SERVER_RESULT_TYPES
     }
     events: List[Dict[str, Any]] = []
     for block in content:
@@ -83,6 +98,14 @@ def _server_tool_events(content: List[Any], step_counter: int) -> Tuple[List[Dic
             output: Any = [{"title": getattr(r, "title", ""), "url": getattr(r, "url", "")} for r in res_content]
         elif res_content is not None and getattr(res_content, "error_code", None):
             output = {"error": res_content.error_code}
+        elif getattr(res, "type", "") == "bash_code_execution_tool_result":
+            output = {
+                "return_code": getattr(res_content, "return_code", None),
+                "stdout": (getattr(res_content, "stdout", "") or "")[:_MAX_CODE_OUTPUT_CHARS],
+                "stderr": (getattr(res_content, "stderr", "") or "")[:_MAX_CODE_OUTPUT_CHARS],
+            }
+        elif getattr(res, "type", "") == "text_editor_code_execution_tool_result":
+            output = {"result": getattr(res_content, "type", "")}
         elif res_content is not None:
             output = {"url": getattr(res_content, "url", "")}
         else:
@@ -109,7 +132,7 @@ def _claude_tools(model: str = DEFAULT_CLAUDE_MODEL) -> List[Dict[str, Any]]:
             # Stream tool inputs as generated; inputs are validated below before running.
             "eager_input_streaming": True,
         })
-    return tools + _web_tools(model)
+    return tools + _web_tools(model) + [dict(_CODE_EXECUTION_TOOL)]
 
 
 def _valid_tool_input(name: str, args: Any) -> bool:
@@ -174,6 +197,19 @@ class AnthropicProvider(BaseProvider):
         self._client_factory = client_factory  # injected by tests
         self._auth_cache: Optional[Tuple[str, float, Tuple[bool, str]]] = None
         self._auth_lock = threading.Lock()
+        # conversation_id -> code execution container id (insertion-ordered, oldest dropped first).
+        self._containers: Dict[str, str] = {}
+        self._containers_lock = threading.Lock()
+
+    def _remember_container(self, conversation_id: Optional[str], container_id: Optional[str]) -> None:
+        if not conversation_id:
+            return
+        with self._containers_lock:
+            self._containers.pop(conversation_id, None)
+            if container_id:
+                self._containers[conversation_id] = container_id
+                while len(self._containers) > _MAX_CONTAINERS:
+                    self._containers.pop(next(iter(self._containers)))
 
     # ------------------------------------------------------------------ #
     @property
@@ -271,13 +307,19 @@ class AnthropicProvider(BaseProvider):
         request: Dict[str, Any] = {
             "model": chosen_model,
             "max_tokens": _MAX_TOKENS,
-            "system": build_system_prompt(pre_prompt),
+            "system": build_system_prompt(pre_prompt) + "\n\n" + CODE_EXECUTION_HINT,
             "tools": _claude_tools(chosen_model),
             # Caches the stable prefix (tools + system + earlier turns) automatically.
             "cache_control": {"type": "ephemeral"},
         }
         if effort in _EFFORTS:
             request["output_config"] = {"effort": effort}
+        if conversation_id:
+            with self._containers_lock:
+                known = self._containers.get(conversation_id)
+            if known:
+                # Same sandbox as earlier in the conversation: its files are still there.
+                request["container"] = known
         if chosen_model in _FALLBACK_MODELS:
             # On a safety refusal, the API re-runs the request on a fallback model.
             request["betas"] = [_FALLBACK_BETA]
@@ -318,8 +360,20 @@ class AnthropicProvider(BaseProvider):
                     return
                 continue
             except Exception as err:
+                if request.get("container") and self._is_container_error(err, anthropic):
+                    # Expired sandbox (30 days): start again in a new one.
+                    logger.info("Code execution container %s unusable, starting a new one", request["container"])
+                    request.pop("container")
+                    self._remember_container(conversation_id, None)
+                    continue
                 yield {"type": "error", "error": self._describe_error(err, anthropic)}
                 return
+
+            container = getattr(final, "container", None)
+            if getattr(container, "id", None):
+                # Pass it back on the next requests (tool rounds, pause_turn, later turns).
+                request["container"] = container.id
+                self._remember_container(conversation_id, container.id)
 
             rounds += 1
             for key, value in _usage_dict(final.usage).items():
@@ -337,7 +391,7 @@ class AnthropicProvider(BaseProvider):
                 yield ev
 
             if final.stop_reason == "pause_turn" and pauses < _MAX_PAUSE_TURNS:
-                # Long server-side web loop: send the turn back as-is, the API resumes it.
+                # Long server-side loop (web, code): send the turn back as-is, the API resumes it.
                 pauses += 1
                 rounds -= 1
                 messages.append({"role": "assistant", "content": final.content})
@@ -388,6 +442,12 @@ class AnthropicProvider(BaseProvider):
             "duration_seconds": time.time() - start,
             "usage": usage_total,
         }
+
+    @staticmethod
+    def _is_container_error(err: Exception, anthropic: Any) -> bool:
+        if anthropic is None or not isinstance(err, anthropic.APIStatusError):
+            return False
+        return err.status_code in (400, 404) and "container" in str(getattr(err, "message", err)).lower()
 
     @staticmethod
     def _describe_error(err: Exception, anthropic: Any) -> str:
