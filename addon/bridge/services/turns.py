@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from bridge.attachments import image_dirs, mention_prompt
+from bridge.attachments import image_dirs, mention_files, mention_prompt
 
 logger = logging.getLogger("chassitant.server")
 
@@ -22,6 +22,7 @@ def run_sync_turn(
     provider_pre_prompt: Optional[str] = None,
     history: Optional[List[Dict[str, Any]]] = None,
     images: Optional[List[Dict[str, str]]] = None,
+    files: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run one turn to completion and return a normalized result.
 
@@ -30,13 +31,16 @@ def run_sync_turn(
     injected system instructions; ``provider_pre_prompt`` is forwarded as-is to
     non-agy providers that handle it natively. ``history`` is only sent to
     providers with ``supports_history``. ``images`` ([{"path", "mime"}]) are
-    the pictures attached to the prompt.
+    the pictures attached to the prompt, ``files`` the other attached files.
     """
     if provider.provider_id == "agy":
         agy_kwargs: Dict[str, Any] = {}
         if images:
             prompt = mention_prompt(prompt, images, mention_prefix="@")
-            agy_kwargs["add_dirs"] = image_dirs(images)
+        if files:
+            prompt = mention_files(prompt, files, mention_prefix="@")
+        if images or files:
+            agy_kwargs["add_dirs"] = image_dirs((images or []) + (files or []))
         return agy_client.process(
             prompt=prompt,
             conversation_id=conversation_id,
@@ -57,6 +61,8 @@ def run_sync_turn(
         kwargs["history"] = history
     if images:
         kwargs["images"] = images
+    if files:
+        kwargs["files"] = files
     try:
         for ev in provider.process_stream(
             prompt=prompt,

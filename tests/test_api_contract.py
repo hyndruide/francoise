@@ -41,6 +41,7 @@ PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("GET", "/api/conversations/{id}"),
     ("GET", "/api/conversations/{id}/stream"),
     ("GET", "/api/conversations/{id}/images/{image_id}"),
+    ("GET", "/api/conversations/{id}/files/{file_id}"),
     ("GET", "/api/status"),
     ("GET", "/api/health"),
     ("GET", "/api/rtk/status"),
@@ -321,6 +322,63 @@ class TestConversationsApi(ApiContractTestCase):
         self.assertEqual(call["prompt"], "C'est quoi ?")
         self.assertTrue(Path(call["images"][0]["path"]).is_file())
 
+    def test_send_file_without_text_and_download_it(self) -> None:
+        conv_id = self.new_conversation("Nouvelle discussion")
+        self.provider.calls.clear()
+        csv_data = "date;kwh\n2026-12-01;12,5\n2026-12-02;9,8\n".encode("utf-8")
+        data_url = "data:text/csv;base64," + base64.b64encode(csv_data).decode()
+        status, data, _ = self.call(
+            "POST", f"/api/conversations/{conv_id}/send",
+            {"prompt": "", "files": [{"name": "../conso décembre.csv", "data": data_url}], "stream": False},
+        )
+        self.assertEqual(status, 200, data)
+        call = self.provider.calls[-1]
+        self.assertEqual(call["prompt"], "Voici un fichier.")
+        (sent,) = call["files"]
+        self.assertEqual((sent["name"], sent["mime"], sent["size"]), ("conso décembre.csv", "text/csv", len(csv_data)))
+        self.assertIn("2026-12-01;12,5", sent["text"])
+        self.assertTrue(Path(sent["path"]).is_file())
+        user_msg = data["conversation"]["messages"][0]
+        self.assertEqual(user_msg["files"], [{"id": sent["id"], "name": "conso décembre.csv", "mime": "text/csv",
+                                              "size": len(csv_data)}])
+        self.assertEqual(data["conversation"]["title"], "conso décembre.csv")
+
+        status, body, headers = self.call("GET", f"/api/conversations/{conv_id}/files/{sent['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "application/octet-stream")  # never rendered inline
+        self.assertTrue(headers["content-disposition"].startswith("attachment;"))
+        self.assertIn("filename*=UTF-8''conso%20d%C3%A9cembre.csv", headers["content-disposition"])
+
+        # The next turn still sees the file's text in the history (API providers).
+        self.provider.supports_history = True
+        self.addCleanup(delattr, self.provider, "supports_history")
+        self.provider.calls.clear()
+        self.call("POST", f"/api/conversations/{conv_id}/send", {"prompt": "Total ?", "stream": False})
+        history = self.provider.calls[-1]["history"]
+        self.assertIn("2026-12-02;9,8", history[0]["files"][0]["text"])
+
+        self.call("DELETE", f"/api/conversations/{conv_id}")
+        status, _, _ = self.call("GET", f"/api/conversations/{conv_id}/files/{sent['id']}")
+        self.assertEqual(status, 404)
+
+    def test_send_rejects_invalid_files(self) -> None:
+        conv_id = self.new_conversation()
+        ok = {"name": "a.txt", "data": "data:text/plain;base64,aGVsbG8="}
+        for files in ([{"name": "a.txt", "data": "pas une data url"}], [{"name": "vide.txt", "data": "data:text/plain;base64,"}],
+                      [ok] * 5, "x", ["x"]):
+            with self.subTest(files=str(files)[:40]):
+                status, data, _ = self.call(
+                    "POST", f"/api/conversations/{conv_id}/send", {"prompt": "?", "files": files, "stream": False}
+                )
+                self.assertEqual(status, 400)
+                self.assertFalse(data["success"])
+
+    def test_unknown_file(self) -> None:
+        conv_id = self.new_conversation()
+        for file_id in ("0" * 32, "..", "abc"):
+            status, _, _ = self.call("GET", f"/api/conversations/{conv_id}/files/{file_id}")
+            self.assertEqual(status, 404)
+
     def test_send_rejects_invalid_images(self) -> None:
         conv_id = self.new_conversation()
         for images in (["data:image/png;base64,aGVsbG8="], ["data:text/plain;base64,aGVsbG8="], [PNG_DATA_URL] * 5, "x"):
@@ -341,7 +399,8 @@ class TestConversationsApi(ApiContractTestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         conn.putrequest("POST", "/api/conversations/x/send")
         conn.putheader("Content-Type", "application/json")
-        conn.putheader("Content-Length", str(64 * 1024 * 1024))
+        from bridge.httpd.handler import MAX_BODY_BYTES
+        conn.putheader("Content-Length", str(MAX_BODY_BYTES + 1))
         conn.endheaders()
         resp = conn.getresponse()
         self.assertEqual(resp.status, 413)

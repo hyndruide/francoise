@@ -54,8 +54,8 @@ RUN pip3 install --no-cache-dir --break-system-packages ha-mcp
 # Anthropic SDK for the Claude API-key provider (pinned)
 RUN pip3 install --no-cache-dir --break-system-packages anthropic==2.10.0
 
-# PDF text extraction for web_fetch (notices, manuals) with the API-key providers (pinned)
-RUN pip3 install --no-cache-dir --break-system-packages pypdf==7.2.0
+# PDF and Excel text extraction for web_fetch and attached files (pinned)
+RUN pip3 install --no-cache-dir --break-system-packages pypdf==7.2.0 openpyxl==3.1.5
 
 # Set working directory
 WORKDIR /app

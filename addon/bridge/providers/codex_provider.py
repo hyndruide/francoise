@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from bridge.attachments import mention_prompt
+from bridge.attachments import mention_files, mention_prompt
 from bridge.providers.base import BaseProvider
 
 logger = logging.getLogger("chassitant.providers.codex")
@@ -241,7 +241,11 @@ class CodexProvider(BaseProvider):
         return flags
 
     def build_command(
-        self, prompt: str, model: Optional[str] = None, images: Optional[List[Dict[str, str]]] = None
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> List[str]:
         """Build the codex exec command list following the [OPTIONS] [PROMPT] syntax."""
         if not self.binary_path:
@@ -258,6 +262,8 @@ class CodexProvider(BaseProvider):
             else:
                 # Older CLI: point the agent at the files (it can open images itself).
                 prompt = mention_prompt(prompt, images)
+        # Other files: codex opens them itself from the paths listed in the prompt.
+        prompt = mention_files(prompt, files)
 
         # The prompt MUST always be the last positional argument; "--" stops
         # option parsing so the multi-value --image cannot swallow it.
@@ -277,6 +283,7 @@ class CodexProvider(BaseProvider):
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {
@@ -292,7 +299,7 @@ class CodexProvider(BaseProvider):
         if pre_prompt and pre_prompt.strip():
             effective_prompt = f"[Consignes système : {pre_prompt.strip()}]\n\n{prompt}"
 
-        cmd = self.build_command(effective_prompt, model=model, images=images)
+        cmd = self.build_command(effective_prompt, model=model, images=images, files=files)
         logger.info("Launching Codex CLI command: %s (args=%d)", cmd[0], len(cmd))
         start_time = time.time()
 

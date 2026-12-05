@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from pathlib import Path
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -59,6 +60,8 @@ _SERVER_RESULT_TYPES = (
 )
 _MAX_CODE_OUTPUT_CHARS = 2000
 _MAX_CONTAINERS = 200  # conversations whose sandbox container is remembered
+_UPLOAD_TTL_SECONDS = 30 * 24 * 3600  # Files API copies of attachments (sandbox containers live 30 days too)
+_MAX_UPLOADS = 500  # attachments whose Files API id is remembered
 
 
 def _web_tools(model: str) -> List[Dict[str, Any]]:
@@ -200,6 +203,33 @@ class AnthropicProvider(BaseProvider):
         # conversation_id -> code execution container id (insertion-ordered, oldest dropped first).
         self._containers: Dict[str, str] = {}
         self._containers_lock = threading.Lock()
+        # attached file id -> Files API id, so a file is uploaded once.
+        self._uploads: Dict[str, str] = {}
+
+    def _upload_files(self, client: Any, files: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Copy the attached files to the Files API, for the code execution sandbox.
+
+        Best effort: a file that fails to upload is still read through its text.
+        """
+        uploaded: Dict[str, str] = {}
+        for f in files:
+            known = self._uploads.get(f["id"])
+            if known:
+                uploaded[f["id"]] = known
+                continue
+            try:
+                meta = client.files.upload(
+                    file=(f["name"], Path(f["path"]).read_bytes(), f.get("mime") or "application/octet-stream"),
+                    expires_in_seconds=_UPLOAD_TTL_SECONDS,
+                )
+            except Exception as err:
+                logger.warning("Upload of %s to the Files API failed: %s", f.get("name"), err)
+                continue
+            uploaded[f["id"]] = meta.id
+            self._uploads[f["id"]] = meta.id
+            while len(self._uploads) > _MAX_UPLOADS:
+                self._uploads.pop(next(iter(self._uploads)))
+        return uploaded
 
     def _remember_container(self, conversation_id: Optional[str], container_id: Optional[str]) -> None:
         if not conversation_id:
@@ -287,6 +317,7 @@ class AnthropicProvider(BaseProvider):
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {"type": "error", "error": "Clé API Anthropic non configurée. Renseignez-la dans Paramètres → Fournisseur IA."}
@@ -325,9 +356,15 @@ class AnthropicProvider(BaseProvider):
             request["betas"] = [_FALLBACK_BETA]
             request["fallbacks"] = "default"
 
-        messages: List[Dict[str, Any]] = history_to_messages(history) + [
-            {"role": "user", "content": claude_user_content(prompt, images)}
-        ]
+        uploaded: Dict[str, str] = {}
+        if files:
+            yield {"type": "status", "message": "Envoi des fichiers dans le bac à sable de Claude..."}
+            uploaded = self._upload_files(client, files)
+        messages: List[Dict[str, Any]] = history_to_messages(history)
+        user_index = len(messages)
+        messages.append({"role": "user", "content": claude_user_content(prompt, images, files, uploaded)})
+        # Native PDF / sandbox copies can be refused (format, size): then fall back to their text, once.
+        files_fallback = bool(files)
         full_text = ""
         usage_total: Dict[str, int] = {}
         step_counter = 0
@@ -360,6 +397,14 @@ class AnthropicProvider(BaseProvider):
                     return
                 continue
             except Exception as err:
+                if files_fallback and anthropic is not None and isinstance(err, anthropic.BadRequestError):
+                    logger.warning("Claude refused the attached files (%s), retrying with their text only", err)
+                    files_fallback = False
+                    messages[user_index] = {
+                        "role": "user",
+                        "content": claude_user_content(prompt, images, files, None, native_pdf=False),
+                    }
+                    continue
                 if request.get("container") and self._is_container_error(err, anthropic):
                     # Expired sandbox (30 days): start again in a new one.
                     logger.info("Code execution container %s unusable, starting a new one", request["container"])

@@ -424,6 +424,8 @@ class TurnManager:
         provider: Optional[Any] = None,
         skip_permissions: bool = True,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
+        attachments: Optional[Any] = None,
     ) -> ActiveTurn:
         """Start a new background turn for a conversation."""
         with self._lock:
@@ -437,7 +439,10 @@ class TurnManager:
         active_prov = provider or agy_client
         thread = threading.Thread(
             target=self._run_worker,
-            args=(turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt, skip_permissions, images),
+            args=(
+                turn, active_prov, conv_store, conv_id, prompt, model, effort, timeout, pre_prompt,
+                skip_permissions, images, files, attachments,
+            ),
             daemon=True,
             name=f"TurnWorker-{conv_id[:8]}",
         )
@@ -457,10 +462,14 @@ class TurnManager:
         pre_prompt: Optional[str] = None,
         skip_permissions: bool = True,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
+        attachments: Optional[Any] = None,
     ) -> None:
         """Worker thread executing the turn via provider stream.
 
-        ``images`` ([{"path", "mime"}]) are the pictures attached to this prompt.
+        ``images`` ([{"path", "mime"}]) are the pictures attached to this prompt,
+        ``files`` the other files (AttachmentStore.resolve_files). ``attachments``
+        (the AttachmentStore) puts earlier files' text back into the history.
         """
         conv = conv_store.get_conversation(conv_id)
         target_agy_id = conv.get("agy_conversation_id") if conv else None
@@ -471,9 +480,14 @@ class TurnManager:
         uses_history = bool(getattr(provider, "supports_history", False))
         extra_kwargs: Dict[str, Any] = {}
         if uses_history:
-            extra_kwargs["history"] = conversation_history(conv, prompt)
+            history = conversation_history(conv, prompt)
+            if attachments is not None:
+                history = attachments.with_file_texts(conv_id, history)
+            extra_kwargs["history"] = history
         if images:
             extra_kwargs["images"] = images
+        if files:
+            extra_kwargs["files"] = files
 
         effective_prompt = prompt
         if (

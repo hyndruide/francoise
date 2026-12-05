@@ -69,11 +69,14 @@ class BaseProvider(ABC):
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         """
         Stream events from the provider.
 
         ``images`` holds the pictures attached to ``prompt``: [{"path": ..., "mime": ...}].
+        ``files`` holds the other attached files (AttachmentStore.resolve_files):
+        [{"id", "name", "mime", "size", "path", "text_path", "kind", "text", "truncated", "note"?}].
 
         ``history`` (only passed when ``supports_history`` is True) holds the
         stored messages before ``prompt``: [{"role": "user"|"assistant", "text": ...}].

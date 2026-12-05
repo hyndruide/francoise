@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import make_pdf  # noqa: E402
 
 from bridge.auth_manager import AuthManager  # noqa: E402
 from bridge.conversation_store import ConversationStore  # noqa: E402
@@ -65,7 +66,11 @@ class FakeBackend:
 
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(length) or b"{}")
+                raw = self.rfile.read(length)
+                if "multipart/form-data" in self.headers.get("Content-Type", ""):
+                    body: Any = {"multipart": raw}  # Files API upload
+                else:
+                    body = json.loads(raw or b"{}")
                 backend.requests.append({"method": "POST", "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                 responder = backend.responses.pop(0)
                 responder(self)
@@ -208,6 +213,15 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
             self.assertIn("vision", events[-1]["error"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_files_are_sent_as_text(self) -> None:
+        self.backend.responses.append(openai_text("12,5 kWh."))
+        files = [{"id": "f1", "name": "conso.csv", "mime": "text/csv", "size": 30, "kind": "CSV",
+                  "text": "date;kWh\n01/12;12,5", "truncated": False}]
+        self.run_stream(files=files)
+        content = self.backend.requests[0]["body"]["messages"][-1]["content"]
+        self.assertTrue(content.startswith("Et maintenant ?\n\n[Fichier joint : conso.csv (CSV, 30 o)]"))
+        self.assertIn("01/12;12,5", content)
 
     def test_parallel_tool_calls_build_a_valid_history(self) -> None:
         """Regression: the assistant message used to be appended once per tool call."""
@@ -505,6 +519,66 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("container", self.backend.requests[1]["body"])
         self.assertEqual(events[-1]["response"], "ok")
 
+    def _attached_files(self) -> List[Dict[str, Any]]:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "notice.pdf").write_bytes(make_pdf("Mode ECO"))
+        (tmp / "conso.csv").write_text("date;kWh\n01/12;12,5")
+        return [
+            {"id": "p1", "name": "notice.pdf", "mime": "application/pdf", "size": (tmp / "notice.pdf").stat().st_size,
+             "kind": "PDF", "text": "Mode ECO", "truncated": False, "path": str(tmp / "notice.pdf")},
+            {"id": "c1", "name": "conso.csv", "mime": "text/csv", "size": 20, "kind": "CSV",
+             "text": "date;kWh\n01/12;12,5", "truncated": False, "path": str(tmp / "conso.csv")},
+        ]
+
+    @staticmethod
+    def _uploaded(file_id: str) -> Callable[[BaseHTTPRequestHandler], None]:
+        return lambda h: send_json(h, 200, {
+            "id": file_id, "type": "file", "filename": "x", "mime_type": "text/plain", "size_bytes": 1,
+            "created_at": "2026-12-05T10:00:00Z", "downloadable": False,
+        })
+
+    def test_files_go_to_claude_and_its_sandbox(self) -> None:
+        files = self._attached_files()
+        self.backend.responses += [
+            self._uploaded("file_pdf"), self._uploaded("file_csv"),
+            claude_message([{"type": "text", "text": "Résumé."}], "end_turn"),
+        ]
+        events = self.run_stream(prompt="Résume", files=files)
+        uploads = [r for r in self.backend.requests if r["path"].startswith("/v1/files")]
+        self.assertEqual(len(uploads), 2)
+        self.assertIn(b'filename="conso.csv"', uploads[1]["body"]["multipart"])
+        self.assertIn(b"date;kWh", uploads[1]["body"]["multipart"])
+        content = self.backend.requests[2]["body"]["messages"][-1]["content"]
+        self.assertEqual([b["type"] for b in content], ["document", "container_upload", "container_upload", "text"])
+        self.assertEqual([b.get("file_id") for b in content[1:3]], ["file_pdf", "file_csv"])
+        self.assertIn("01/12;12,5", content[-1]["text"])
+        self.assertEqual(events[-1]["response"], "Résumé.")
+
+        # Same files on a later request: not uploaded again.
+        self.backend.responses.append(claude_message([{"type": "text", "text": "ok"}], "end_turn"))
+        self.run_stream(prompt="Encore", files=files)
+        self.assertEqual(len([r for r in self.backend.requests if r["path"].startswith("/v1/files")]), 2)
+
+    def test_refused_files_fall_back_to_text(self) -> None:
+        files = self._attached_files()
+        self.backend.responses += [
+            lambda h: send_json(h, 500, {"type": "error", "error": {"type": "api_error", "message": "down"}}),
+            lambda h: send_json(h, 500, {"type": "error", "error": {"type": "api_error", "message": "down"}}),
+            lambda h: send_json(h, 400, {"type": "error", "error": {
+                "type": "invalid_request_error", "message": "Invalid file type for container_upload"}}),
+            claude_message([{"type": "text", "text": "Lu."}], "end_turn"),
+        ]
+        events = self.run_stream(prompt="Résume", files=files)
+        # Uploads failed: no sandbox copy, but the PDF is still read natively.
+        first = self.backend.requests[2]["body"]["messages"][-1]["content"]
+        self.assertEqual([b["type"] for b in first], ["document", "text"])
+        # Refused: everything as text.
+        retry = self.backend.requests[3]["body"]["messages"][-1]["content"]
+        self.assertEqual([b["type"] for b in retry], ["text"])
+        self.assertIn("Mode ECO", retry[0]["text"])
+        self.assertEqual(events[-1]["response"], "Lu.")
+
     def test_invalid_tool_input_is_not_executed(self) -> None:
         self.backend.responses += [
             claude_message([{"type": "tool_use", "id": "toolu_1", "name": "ha_get_state", "raw_input": '{"entity_id": 42}'}], "tool_use"),
@@ -782,6 +856,38 @@ class TestAttachments(unittest.TestCase):
         self.assertEqual(codex.build_command("Salut")[-1], "Salut")
         self.assertNotIn("--", codex.build_command("Salut"))
 
+    def test_codex_lists_files_in_the_prompt(self) -> None:
+        from bridge.providers.codex_provider import CodexProvider
+
+        codex = CodexProvider(binary_path="/bin/codex")
+        codex._cached_flags = []
+        files = [{"name": "conso.csv", "kind": "CSV", "size": 20, "path": "/d/f/conso.csv", "text": "x",
+                  "text_path": "/d/f/.text.json"}]
+        cmd = codex.build_command("Total ?", files=files)
+        self.assertIn("conso.csv (CSV, 20 o) : /d/f/conso.csv", cmd[-1])
+        self.assertTrue(cmd[-1].startswith("Total ?"))
+
+    def test_turn_manager_passes_files_and_their_history_text(self) -> None:
+        from bridge.attachments import AttachmentStore
+
+        store = ConversationStore(data_dir=self.tmp)
+        attachments = AttachmentStore(self.tmp)
+        conv = store.create_conversation(title="t")
+        refs = attachments.save_files(conv["id"], [{"name": "a.txt", "data": "data:text/plain;base64,Ym9uam91cg=="}])
+        store.add_message(conv["id"], "user", "Lis", files=refs)
+        store.add_message(conv["id"], "assistant", "Lu.")
+        store.add_message(conv["id"], "user", "Et ?")
+        provider = HistoryRecordingProvider()
+        files = attachments.resolve_files(conv["id"], refs)
+        turn = TurnManager().start_turn(conv["id"], "Et ?", agy_client=None, conv_store=store,
+                                        provider=provider, files=files, attachments=attachments)
+        for _ in range(100):
+            if turn.status != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(provider.calls[0]["files"], files)
+        self.assertEqual(provider.calls[0]["history"][0]["files"][0]["text"], "bonjour")
+
     def test_turn_manager_passes_images(self) -> None:
         store = ConversationStore(data_dir=self.tmp)
         conv = store.create_conversation(title="t")
@@ -884,23 +990,7 @@ class TestWebTools(unittest.TestCase):
             import pypdf  # noqa: F401
         except ImportError:
             self.skipTest("pypdf not installed")
-        stream = b"BT /F1 12 Tf 72 720 Td (Mode ECO de la pompe) Tj ET"
-        objects = [
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
-            b"/Resources << /Font << /F1 5 0 R >> >> >>",
-            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        ]
-        pdf, offsets = b"%PDF-1.4\n", []
-        for number, obj in enumerate(objects, 1):
-            offsets.append(len(pdf))
-            pdf += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
-        xref = len(pdf)
-        pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
-        pdf += b"".join(b"%010d 00000 n \n" % o for o in offsets)
-        pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+        pdf = make_pdf("Mode ECO de la pompe")
         # Served as a generic binary type: the %PDF magic bytes are enough to recognise it.
         out = self._fetch(pdf, "application/octet-stream", "https://example.com/download?id=42")
         self.assertEqual(out["pages"], 1)

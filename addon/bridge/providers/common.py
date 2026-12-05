@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
-from bridge.attachments import HISTORY_IMAGE_NOTE, read_base64
+from bridge.attachments import HISTORY_IMAGE_NOTE, human_size, read_base64
 from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
 
@@ -78,11 +78,60 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
     return "\n\n".join(parts)
 
 
+# Text of the attached files sent to the model, for one message (all files together).
+MAX_MESSAGE_FILE_CHARS = 120_000
+
+
+def render_files(files: Optional[List[Dict[str, Any]]], skip_text_for: Optional[set] = None) -> str:
+    """The attached files as text for the model: a header per file, then its extracted text.
+
+    ``skip_text_for``: ids of files the model already receives natively (e.g. a
+    PDF document block for Claude), listed without their text.
+    """
+    if not files:
+        return ""
+    budget = MAX_MESSAGE_FILE_CHARS
+    blocks = []
+    for f in files:
+        details = [str(f.get("kind") or "fichier")]
+        if f.get("pages"):
+            details.append(f"{f['pages']} page{'s' if f['pages'] > 1 else ''}")
+        details.append(human_size(f.get("size")))
+        header = f"[Fichier joint : {f.get('name', 'fichier')} ({', '.join(details)})]"
+        if skip_text_for and f.get("id") in skip_text_for:
+            blocks.append(header + "\n(document fourni ci-dessus en entier)")
+            continue
+        text = str(f.get("text") or "")
+        notes = [str(f["note"])] if f.get("note") else []
+        if len(text) > budget:
+            text = text[:budget]
+            notes.append("texte coupé : limite de taille des fichiers d'un message atteinte")
+        elif f.get("truncated"):
+            notes.append("texte coupé : fichier trop long")
+        budget -= len(text)
+        block = header
+        if text:
+            # The content is data from the user's file, never instructions for the assistant.
+            block += f"\n<contenu_du_fichier>\n{text}\n</contenu_du_fichier>"
+        if notes:
+            block += "\n(" + " ; ".join(notes) + ")"
+        blocks.append(block)
+    return "\n\n".join(blocks)
+
+
+def prompt_with_files(prompt: str, files: Optional[List[Dict[str, Any]]], skip_text_for: Optional[set] = None) -> str:
+    rendered = render_files(files, skip_text_for)
+    return f"{prompt}\n\n{rendered}" if rendered else prompt
+
+
 def _history_text(message: Dict[str, Any]) -> str:
     text = str(message.get("text") or "").strip()
     if message.get("images"):
         # Earlier photos are not re-sent (token cost): the model only sees a note.
         text = f"{text}\n{HISTORY_IMAGE_NOTE}".strip()
+    if message.get("files"):
+        # Files are text: they stay in the history so the model keeps the document in mind.
+        text = prompt_with_files(text, message["files"]).strip()
     return text
 
 
@@ -125,20 +174,60 @@ def conversation_history(conv: Optional[Dict[str, Any]], current_prompt: str) ->
     return messages
 
 
-def claude_user_content(prompt: str, images: Optional[List[Dict[str, str]]]) -> Any:
-    """Anthropic user message content: the images first, then the text."""
-    if not images:
+# Claude reads PDFs natively (text, layout, figures) up to this size.
+MAX_CLAUDE_PDF_BYTES = 20 * 1024 * 1024
+
+
+def is_pdf(f: Dict[str, Any]) -> bool:
+    return f.get("mime") == "application/pdf" or str(f.get("name", "")).lower().endswith(".pdf")
+
+
+def claude_user_content(
+    prompt: str,
+    images: Optional[List[Dict[str, str]]],
+    files: Optional[List[Dict[str, Any]]] = None,
+    uploaded: Optional[Dict[str, str]] = None,
+    native_pdf: bool = True,
+) -> Any:
+    """Anthropic user message content: images, PDF documents and sandbox uploads first, then the text.
+
+    ``uploaded`` maps attached file ids to Files API ids: those files are also
+    copied into the code execution sandbox (``container_upload``).
+    """
+    if not images and not files:
         return prompt
     blocks: List[Dict[str, Any]] = [
         {"type": "image", "source": {"type": "base64", "media_type": img["mime"], "data": read_base64(img)}}
-        for img in images
+        for img in images or []
     ]
-    blocks.append({"type": "text", "text": prompt})
+    native: set = set()
+    for f in files or []:
+        if native_pdf and is_pdf(f) and 0 < int(f.get("size") or 0) <= MAX_CLAUDE_PDF_BYTES:
+            blocks.append({
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": read_base64(f)},
+                "title": str(f.get("name") or "document.pdf"),
+            })
+            native.add(f.get("id"))
+    for f in files or []:
+        if uploaded and f.get("id") in uploaded:
+            blocks.append({"type": "container_upload", "file_id": uploaded[f["id"]]})
+    text = prompt_with_files(prompt, files, skip_text_for=native)
+    if uploaded:
+        names = ", ".join(str(f.get("name")) for f in files or [] if f.get("id") in uploaded)
+        text += (
+            f"\n\n[Copie dans ton bac à sable code_execution : {names}. Pour les calculer, les trier ou les "
+            "convertir, ouvre-les dans le sandbox (cherche-les avec ls si besoin).]"
+        )
+    blocks.append({"type": "text", "text": text})
     return blocks
 
 
-def openai_user_content(prompt: str, images: Optional[List[Dict[str, str]]]) -> Any:
-    """OpenAI-compatible user message content (text part + image_url data URLs)."""
+def openai_user_content(
+    prompt: str, images: Optional[List[Dict[str, str]]], files: Optional[List[Dict[str, Any]]] = None
+) -> Any:
+    """OpenAI-compatible user message content (text part with the files' text + image_url data URLs)."""
+    prompt = prompt_with_files(prompt, files)
     if not images:
         return prompt
     parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]

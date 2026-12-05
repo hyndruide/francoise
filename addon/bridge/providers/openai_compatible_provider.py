@@ -292,6 +292,7 @@ class OpenAICompatibleProvider(BaseProvider):
         cancel_event: Optional[Any] = None,
         history: Optional[List[Dict[str, Any]]] = None,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.is_configured():
             yield {
@@ -312,7 +313,7 @@ class OpenAICompatibleProvider(BaseProvider):
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(pre_prompt)},
             *history_to_messages(history),
-            {"role": "user", "content": openai_user_content(prompt, images)},
+            {"role": "user", "content": openai_user_content(prompt, images, files)},
         ]
 
         accumulated_full_text = ""
