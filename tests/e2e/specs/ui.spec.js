@@ -284,6 +284,34 @@ test.describe('photos', () => {
     await expect(page.locator('.image-lightbox')).toHaveCount(0);
   });
 
+  test('attaches any file next to a photo, sends it, and offers it for download', async ({ page }) => {
+    await newChat(page);
+    const csv = { name: 'conso décembre.csv', mimeType: 'text/csv', buffer: Buffer.from('date;kWh\n01/12;12,5\n') };
+    await page.locator('#input-attach').setInputFiles([photo('a.png'), csv]);
+    await expect(page.locator('#attachment-previews .attachment-preview img')).toHaveCount(1);
+    const chip = page.locator('#attachment-previews .attachment-file');
+    await expect(chip).toHaveCount(1);
+    await expect(chip).toContainText('conso décembre.csv');
+
+    const sent = page.waitForRequest((r) => r.url().endsWith('/send'));
+    await page.locator('#btn-send').click();
+    const body = (await sent).postDataJSON();
+    expect(body.images).toHaveLength(1);
+    expect(body.files).toEqual([
+      { name: 'conso décembre.csv', data: 'data:text/csv;base64,' + csv.buffer.toString('base64') },
+    ]);
+    await expect(page.locator('#attachment-previews')).toBeHidden();
+    await expect(page.locator('#messages-list .message-row.user .message-file')).toContainText('conso décembre.csv');
+
+    // Stored server-side: after a reload the chip is a download link.
+    await page.reload();
+    const link = page.locator('#messages-list .message-row.user a.message-file');
+    await expect(link).toHaveCount(1);
+    const download = page.waitForEvent('download');
+    await link.click();
+    expect((await download).suggestedFilename()).toBe('conso décembre.csv');
+  });
+
   test('a photo can be sent without text', async ({ page }) => {
     await newChat(page);
     await page.locator('#input-attach').setInputFiles([photo('a.png')]);

@@ -5,7 +5,7 @@ import secrets
 import time
 from http import HTTPStatus
 
-from bridge.attachments import DEFAULT_IMAGE_PROMPT, AttachmentError
+from bridge.attachments import AttachmentError, default_prompt
 from bridge.httpd.router import Request, Response, Router
 from bridge.providers.common import conversation_history
 from bridge.services.turns import inject_system_prompt, run_sync_turn
@@ -66,6 +66,19 @@ def get_image(req: Request, conv_id: str, image_id: str) -> Response:
     return None
 
 
+@router.route("GET", "/api/conversations/{conv_id}/files/{file_id}")
+def get_file(req: Request, conv_id: str, file_id: str) -> Response:
+    found = req.app.attachments.find_file(conv_id, file_id)
+    if not found:
+        return HTTPStatus.NOT_FOUND, {"success": False, "error": "Fichier introuvable"}
+    # Always a download, never rendered: an attached HTML/SVG file must not run in the add-on's origin.
+    req.handler.send_bytes(
+        HTTPStatus.OK, found["path"].read_bytes(), "application/octet-stream",
+        cache_seconds=86400, download_name=found["name"],
+    )
+    return None
+
+
 @router.route("GET", "/api/conversations/{conv_id}/stream")
 def reconnect_stream(req: Request, conv_id: str) -> Response:
     turn = req.app.turn_manager.get_turn(conv_id)
@@ -80,17 +93,22 @@ def send_message(req: Request, conv_id: str) -> Response:
     app = req.app
     prompt = str(req.body.get("prompt", "")).strip()
     raw_images = req.body.get("images")
-    if not prompt and not raw_images:
+    raw_files = req.body.get("files")
+    if not prompt and not raw_images and not raw_files:
         return HTTPStatus.BAD_REQUEST, {"success": False, "error": "Le prompt ne peut pas être vide"}
     try:
         image_refs = app.attachments.save_images(conv_id, raw_images)
+        file_refs = app.attachments.save_files(conv_id, raw_files)
     except AttachmentError as err:
         return HTTPStatus.BAD_REQUEST, {"success": False, "error": str(err)}
 
-    app.conv_store.add_message(conv_id=conv_id, role="user", text=prompt, images=image_refs or None)
+    app.conv_store.add_message(
+        conv_id=conv_id, role="user", text=prompt, images=image_refs or None, files=file_refs or None
+    )
     images = app.attachments.resolve(conv_id, image_refs)
-    # A photo sent without text still needs a prompt for the model.
-    provider_prompt = prompt or DEFAULT_IMAGE_PROMPT
+    files = app.attachments.resolve_files(conv_id, file_refs)
+    # A photo or file sent without text still needs a prompt for the model.
+    provider_prompt = prompt or default_prompt(image_refs, file_refs)
 
     model = req.body.get("model")
     effort = req.body.get("effort") or app.auth_manager.get_default_effort()
@@ -115,6 +133,8 @@ def send_message(req: Request, conv_id: str) -> Response:
             provider=provider,
             skip_permissions=skip_permissions,
             images=images,
+            files=files,
+            attachments=app.attachments,
         )
         req.handler.stream_turn_sse(turn)
         return None
@@ -126,7 +146,7 @@ def send_message(req: Request, conv_id: str) -> Response:
     sync_prompt = provider_prompt
     history = None
     if getattr(provider, "supports_history", False):
-        history = conversation_history(conv, provider_prompt)
+        history = app.attachments.with_file_texts(conv_id, conversation_history(conv, provider_prompt))
     elif session_id is None or len((conv or {}).get("messages", [])) <= 1:
         sync_prompt = inject_system_prompt(provider_prompt, pre_prompt, "Consignes système / Pré-prompt de l'utilisateur")
 
@@ -136,7 +156,7 @@ def send_message(req: Request, conv_id: str) -> Response:
     )
     result = run_sync_turn(
         provider, app.agy_client, sync_prompt, session_id, model, effort, timeout,
-        skip_permissions, provider_pre_prompt=pre_prompt, history=history, images=images,
+        skip_permissions, provider_pre_prompt=pre_prompt, history=history, images=images, files=files,
     )
 
     if result.get("conversation_id"):

@@ -6,6 +6,8 @@ Business logic lives in ``bridge.api.*`` route modules.
 import json
 import logging
 import queue
+import re
+import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Dict, Optional, Union
@@ -18,8 +20,8 @@ from bridge.turn_manager import TERMINAL_EVENT_TYPES, ActiveTurn
 
 logger = logging.getLogger("chassitant.server")
 
-# Chat images arrive base64-encoded in the JSON body (4 images of 5 MB max).
-MAX_BODY_BYTES = 32 * 1024 * 1024
+# Chat images (4 x 5 MB) and files (25 MB per message) arrive base64-encoded in the JSON body.
+MAX_BODY_BYTES = 64 * 1024 * 1024
 
 _CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -49,11 +51,22 @@ class ChassitantRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_bytes(
-        self, status: Union[int, HTTPStatus], body: bytes, content_type: str, cache_seconds: int = 0
+        self,
+        status: Union[int, HTTPStatus],
+        body: bytes,
+        content_type: str,
+        cache_seconds: int = 0,
+        download_name: Optional[str] = None,
     ) -> None:
-        """Send a binary response (e.g. a stored chat image)."""
+        """Send a binary response (e.g. a stored chat image, or a file to download)."""
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if download_name:
+            ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", download_name)
+            self.send_header(
+                "Content-Disposition",
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(download_name)}",
+            )
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         if cache_seconds:

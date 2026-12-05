@@ -1199,6 +1199,60 @@ html, body {
   cursor: pointer;
 }
 
+/* Attached files: chips in the tray and in the messages */
+.attachment-file,
+.message-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.attachment-file {
+  position: relative;
+  height: 64px;
+  padding-right: 28px;
+}
+
+.attachment-file-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.attachment-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.attachment-file-size {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.message-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+a.message-file {
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.message-file:hover {
+  border-color: var(--accent-color);
+}
+
 .message-images {
   display: flex;
   flex-wrap: wrap;

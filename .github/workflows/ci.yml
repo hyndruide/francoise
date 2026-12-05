@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.11"  # same as the add-on image (Debian bookworm)
       - name: Install the pinned Anthropic SDK (same as the add-on image)
-        run: pip install anthropic==2.10.0 pypdf==7.2.0
+        run: pip install anthropic==2.10.0 pypdf==7.2.0 openpyxl==3.1.5
       - name: Bridge unit tests
         run: python -m unittest discover -s tests -v
 

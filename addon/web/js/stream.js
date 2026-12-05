@@ -3,7 +3,7 @@
  */
 
 import { INGRESS_PREFIX, apiCall } from './api.js';
-import { hasPendingImages, isProcessingImages, takePendingImages } from './attachments.js';
+import { hasPendingFiles, hasPendingImages, isProcessingImages, takePendingFiles, takePendingImages } from './attachments.js';
 import { getToolFriendlyName, renderMessageHtml, setupCodeBlockActions, updateChatView, updateContextGauge } from './chat.js';
 import { createNewConversation, updateConversationInList } from './conversations.js';
 import { openSettings } from './settings.js';
@@ -17,10 +17,10 @@ export async function sendMessage() {
   const prompt = el.promptInput.value.trim();
   if (state.isThinking) return;
   if (isProcessingImages()) {
-    alert('Préparation de la photo en cours, réessayez dans un instant.');
+    alert('Préparation des pièces jointes en cours, réessayez dans un instant.');
     return;
   }
-  if (!prompt && !hasPendingImages()) return;
+  if (!prompt && !hasPendingImages() && !hasPendingFiles()) return;
 
   // Check for quota / usage command: open dedicated quota view without posting to chat
   const cleanCmd = prompt.trim().toLowerCase();
@@ -38,6 +38,7 @@ export async function sendMessage() {
   const convId = state.activeConvId;
   localStorage.setItem('chassitant_active_conv', convId);
   const images = takePendingImages();
+  const files = takePendingFiles();
 
   // Clear input and reset height
   el.promptInput.value = '';
@@ -52,6 +53,7 @@ export async function sendMessage() {
     text: prompt,
     created_at: Date.now() / 1000,
     localImages: images,
+    localFiles: files.map((f) => ({ name: f.name, size: f.size })),
   };
   if (!state.activeConversation.messages) {
     state.activeConversation.messages = [];
@@ -137,6 +139,7 @@ export async function sendMessage() {
       body: JSON.stringify({
         prompt,
         images,
+        files: files.map((f) => ({ name: f.name, data: f.data })),
         model: state.settings.model,
         effort: state.settings.effort,
         timeout: state.settings.timeout,

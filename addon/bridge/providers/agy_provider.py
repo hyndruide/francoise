@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from bridge.attachments import image_dirs, mention_prompt
+from bridge.attachments import image_dirs, mention_files, mention_prompt
 from bridge.providers.base import BaseProvider
 
 logger = logging.getLogger("chassitant.providers.agy")
@@ -123,6 +123,7 @@ class AgyProvider(BaseProvider):
         on_proc_started: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
         images: Optional[List[Dict[str, str]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[Dict[str, Any]]:
         # Inject pre-prompt if provided
         effective_prompt = prompt
@@ -134,7 +135,10 @@ class AgyProvider(BaseProvider):
             # agy reads the photos from disk: "@" file mentions, with their folder
             # added to the workspace so no permission prompt blocks print mode.
             effective_prompt = mention_prompt(effective_prompt, images, mention_prefix="@")
-            extra["add_dirs"] = image_dirs(images)
+        if files:
+            effective_prompt = mention_files(effective_prompt, files, mention_prefix="@")
+        if images or files:
+            extra["add_dirs"] = image_dirs((images or []) + (files or []))
 
         return self.client.process_stream(
             prompt=effective_prompt,
