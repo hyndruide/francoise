@@ -2242,3 +2242,53 @@ details.reasoning-details[open] summary {
 .notes-ok {
   color: var(--color-success);
 }
+
+/* Settings tab "Mémoire": document library */
+.docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.docs-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.docs-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.docs-item-main strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docs-add {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.docs-add .notes-footer {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+@media (max-width: 600px) {
+  .docs-add {
+    grid-template-columns: 1fr;
+  }
+}

@@ -50,11 +50,13 @@ PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("GET", "/api/settings"),
     ("GET", "/api/personalities"),
     ("GET", "/api/notes"),
+    ("GET", "/api/docs"),
     ("GET", "/api/mcp/list"),
     ("GET", "/api/models"),
     ("GET", "/api/inventory"),
     ("POST", "/api/settings"),
     ("POST", "/api/notes"),
+    ("POST", "/api/docs"),
     ("POST", "/api/providers/select"),
     ("POST", "/api/providers/config"),
     ("POST", "/api/conversations"),
@@ -70,6 +72,7 @@ PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("POST", "/api/auth/api-key"),
     ("PATCH", "/api/conversations/{id}"),
     ("DELETE", "/api/conversations/{id}"),
+    ("DELETE", "/api/docs/{doc_id}"),
 ]
 
 PUBLIC_ROUTES: List[Tuple[str, str]] = [
@@ -445,6 +448,22 @@ class TestMiscApi(ApiContractTestCase):
             self.assertEqual(self.call("POST", "/api/notes", {})[0], 400)
             self.assertEqual(self.call("POST", "/api/notes", {"notes": "  "})[0], 200)
             self.assertFalse(path.exists())
+
+    def test_docs_upload_list_delete(self) -> None:
+        import base64
+        import os
+        folder = Path(self.tmp) / "docs"
+        with mock.patch.dict(os.environ, {"CHASSITANT_DOCS_DIR": str(folder)}):
+            self.assertEqual(self.call("GET", "/api/docs")[1]["documents"], [])
+            data_url = "data:text/plain;base64," + base64.b64encode("Mode Éco : économie maximale.".encode()).decode()
+            status, doc, _ = self.call("POST", "/api/docs", {"file": {"name": "notice.txt", "data": data_url},
+                                                             "device": "PAC"})
+            self.assertEqual((status, doc["title"], doc["device"], doc["pages"]), (200, "notice", "PAC", 1))
+            self.assertEqual([d["id"] for d in self.call("GET", "/api/docs")[1]["documents"]], [doc["id"]])
+            self.assertEqual(self.call("POST", "/api/docs", {})[0], 400)
+            self.assertEqual(self.call("POST", "/api/docs", {"url": "http://127.0.0.1/x.pdf"})[0], 400)
+            self.assertEqual(self.call("DELETE", f"/api/docs/{doc['id']}")[0], 200)
+            self.assertEqual(self.call("DELETE", f"/api/docs/{doc['id']}")[0], 404)
 
     def test_wrong_method_on_known_route(self) -> None:
         status, data, _ = self.call("DELETE", "/api/settings")

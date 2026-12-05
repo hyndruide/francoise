@@ -147,6 +147,25 @@ test('notes tab edits the house notes', async ({ page }) => {
   expect(notes.notes).toBe('');
 });
 
+test('memory tab adds and deletes a document', async ({ page }) => {
+  await page.locator('#btn-open-settings').click();
+  await page.locator('.modal-tab[data-tab="tab-notes"]').click();
+  await expect(page.locator('#docs-list')).toContainText('Aucun document');
+  await page.locator('#input-doc-file').setInputFiles({
+    name: 'notice-pac.txt', mimeType: 'text/plain', buffer: Buffer.from('Mode Éco : économie maximale.'),
+  });
+  await page.locator('#input-doc-device').fill('PAC Alfea');
+  await page.locator('#btn-add-doc').click();
+  await expect(page.locator('#docs-feedback')).toContainText('ajouté (1 p.)');
+  const item = page.locator('#docs-list .docs-item');
+  await expect(item).toHaveCount(1);
+  await expect(item).toContainText('notice-pac');
+  await expect(item).toContainText('PAC Alfea');
+  page.once('dialog', (d) => d.accept());
+  await item.locator('.docs-delete').click();
+  await expect(page.locator('#docs-list')).toContainText('Aucun document');
+});
+
 test('inventory tab shows counts and filters entities', async ({ page }) => {
   await page.locator('#btn-open-inventory-drawer').click();
   await expect(page.locator('#tab-inventory')).toHaveClass(/active/);

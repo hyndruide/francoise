@@ -15,6 +15,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.docs_tools import DOCS_TOOL_DEFINITIONS, execute_docs_tool, is_docs_tool
 from bridge.providers.ha_history_tools import HISTORY_TOOL_DEFINITIONS, execute_history_tool, is_history_tool
 from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, is_config_tool
 from bridge.providers.notes_tools import NOTES_TOOL_NAME, get_notes_tool_definitions, update_notes
@@ -66,6 +67,25 @@ def get_base_url() -> str:
                 pass
 
     return "http://supervisor/core"
+
+
+def service_result(res: Any) -> Dict[str, Any]:
+    """What a service call really confirmed: the states it changed, or a warning that none changed yet."""
+    changed = res.get("changed_states", res) if isinstance(res, dict) else res
+    states = [
+        {"entity_id": s.get("entity_id"), "state": s.get("state")}
+        for s in (changed if isinstance(changed, list) else []) if isinstance(s, dict)
+    ]
+    out: Dict[str, Any] = {"success": True, "changed_states": states[:20]}
+    if isinstance(res, dict) and res.get("service_response") is not None:
+        out["service_response"] = res["service_response"]
+    if not states:
+        out["note"] = (
+            "Commande acceptée par Home Assistant, mais aucun changement d'état confirmé pour l'instant. "
+            "Ne dis pas que c'est fait : vérifie avec ha_get_state (les appareils cloud comme Cozytouch "
+            "peuvent mettre plusieurs minutes), ou annonce que la commande est envoyée et en attente."
+        )
+    return out
 
 
 MAX_CONTEXT_CHARS = 16000
@@ -176,7 +196,7 @@ HA_TOOL_DEFINITIONS = [
 
 def get_tool_definitions() -> List[Dict[str, Any]]:
     """Home Assistant tools: read/control ones, history/statistics + ha-mcp configuration tools when available."""
-    return (HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_notes_tool_definitions()
+    return (HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_notes_tool_definitions() + DOCS_TOOL_DEFINITIONS
             + get_config_tool_definitions(wait=TURN_WAIT))
 
 
@@ -188,6 +208,8 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         return execute_config_tool(tool_name, arguments)
     if tool_name == NOTES_TOOL_NAME:
         return update_notes(arguments or {})
+    if is_docs_tool(tool_name):
+        return execute_docs_tool(tool_name, arguments)
     token = get_token()
     base_url = get_base_url()
 
@@ -229,7 +251,7 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=10) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
-                return {"success": True, "result": res}
+            return service_result(res)
 
         elif tool_name == "ha_search":
             domain_filter = (arguments.get("domain") or "").strip().lower()
