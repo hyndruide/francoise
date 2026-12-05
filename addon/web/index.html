@@ -238,7 +238,7 @@
         <button class="modal-tab" data-tab="tab-inventory">Données & Raccourcis HA</button>
         <button class="modal-tab" data-tab="tab-mcp">Outils MCP Home Assistant</button>
         <button class="modal-tab" data-tab="tab-model">Fournisseur IA & Modèle</button>
-        <button class="modal-tab" data-tab="tab-notes">Notes</button>
+        <button class="modal-tab" data-tab="tab-notes">Mémoire</button>
         <button class="modal-tab" data-tab="tab-about">À propos</button>
       </div>
 
@@ -565,6 +565,25 @@
               <span id="notes-counter" class="form-help">0 / 6000 caractères</span>
               <span id="notes-feedback" class="form-help" role="status"></span>
               <button id="btn-save-notes" class="btn-secondary" type="button">Enregistrer les notes</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Bibliothèque de documents</label>
+            <span class="form-help">
+              Notices et fiches techniques que Françoise relit avant de répondre sur un appareil (elle cite la page).
+              Elle y ajoute aussi les notices qu'elle trouve sur le web. PDF, Word, texte ou lien direct.
+            </span>
+            <div id="docs-list" class="docs-list"></div>
+            <div class="docs-add">
+              <input type="file" id="input-doc-file" class="form-input" accept=".pdf,.docx,.odt,.txt,.md,.html,.htm" />
+              <input type="text" id="input-doc-url" class="form-input" placeholder="…ou lien direct (https://…/notice.pdf)" />
+              <input type="text" id="input-doc-title" class="form-input" placeholder="Titre (facultatif)" />
+              <input type="text" id="input-doc-device" class="form-input" placeholder="Appareil (ex. PAC Alfea Excellia M Duo)" />
+              <div class="notes-footer">
+                <span id="docs-feedback" class="form-help" role="status"></span>
+                <button id="btn-add-doc" class="btn-secondary" type="button">Ajouter le document</button>
+              </div>
             </div>
           </div>
         </div>

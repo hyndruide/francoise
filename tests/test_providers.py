@@ -23,6 +23,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # House notes go to a throwaway file, never to the developer's addon/HA_NOTES.md.
 os.environ["CHASSITANT_NOTES_PATH"] = os.path.join(tempfile.mkdtemp(), "HA_NOTES.md")
+os.environ["CHASSITANT_DOCS_DIR"] = tempfile.mkdtemp()
 from fakes import make_pdf  # noqa: E402
 
 from bridge.auth_manager import AuthManager  # noqa: E402
@@ -252,6 +253,7 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
         search.assert_called_once_with("prix fioul")
         names = [t["function"]["name"] for t in self.backend.requests[0]["body"]["tools"]]
         self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
+                                 "docs_search", "docs_read", "docs_save",
                                  "web_search", "web_fetch"])
         self.assertEqual(events[-1]["response"], "Environ 1,10 €/L.")
 
@@ -402,13 +404,14 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertTrue(body["system"].startswith("Sois bref."))
         self.assertEqual([t["name"] for t in body["tools"]],
                          ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
+                                 "docs_search", "docs_read", "docs_save",
                           "web_search", "web_fetch", "code_execution"])
-        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:6]))
-        self.assertEqual([t["type"] for t in body["tools"][6:]],
+        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:9]))
+        self.assertEqual([t["type"] for t in body["tools"][9:]],
                          ["web_search_20260209", "web_fetch_20260209", "code_execution_20260521"])
         self.assertIn("code_execution", body["system"])
         self.assertNotIn("container", body)  # no sandbox yet in a new conversation
-        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][6:]))
+        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][9:]))
         self.assertNotIn("thinking", body)  # adaptive by default on current models
         self.assertNotIn("temperature", body)
         self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
@@ -445,7 +448,7 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("fallbacks", req["body"])
         self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
         self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
-        self.assertEqual([t.get("type") for t in req["body"]["tools"][6:]],
+        self.assertEqual([t.get("type") for t in req["body"]["tools"][9:]],
                          ["web_search_20250305", "web_fetch_20250910", "code_execution_20260521"])
 
     def test_tool_loop(self) -> None:
@@ -1088,6 +1091,7 @@ class TestHaMcpTools(unittest.TestCase):
         from bridge.providers.ha_tools import get_tool_definitions
         names = [d["function"]["name"] for d in get_tool_definitions()]
         self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
+                                 "docs_search", "docs_read", "docs_save",
                                  "ha_config_set_script"])
         with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
             self.assertIn("ha_config_set_automation", build_system_prompt(None))
@@ -1328,6 +1332,81 @@ class TestHouseNotes(unittest.TestCase):
             prompt = build_system_prompt(None)
         self.assertIn("NOTES DE LA MAISON", prompt)
         self.assertIn("Priorité ECS : chauffage en pause.", prompt)
+
+
+class TestDocsLibrary(unittest.TestCase):
+    def setUp(self) -> None:
+        from bridge.providers import docs_tools
+        self.m = docs_tools
+        patch = mock.patch.dict(os.environ, {"CHASSITANT_DOCS_DIR": tempfile.mkdtemp()})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    NOTICE = (
+        "--- Page 1 ---\nSommaire et consignes de sécurité.\n\n"
+        "--- Page 3 ---\nEau chaude : mode de chauffe Confort ou Éco. Le mode Éco permet un maximum d'économie.\n\n"
+        "--- Page 4 ---\nL'appoint électrique complète la pompe à chaleur si nécessaire."
+    )
+
+    def test_pdf_pages_are_kept_and_searched(self) -> None:
+        saved = self.m.add_document(self.NOTICE, "Notice Alfea", "https://atlantic.example/notice.pdf", "PAC Alfea")
+        self.assertEqual(saved["pages"], 4)  # page 2 had no text: kept empty so numbers match the PDF
+        out = self.m.execute_docs_tool("docs_search", {"query": "mode éco eau chaude"})
+        top = out["results"][0]
+        self.assertEqual((top["page"], top["title"], top["device"]), (3, "Notice Alfea", "PAC Alfea"))
+        self.assertIn("maximum d'économie", top["excerpt"])
+        self.assertEqual(self.m.search("appoint", device="volet")["results"], [])
+        read = self.m.execute_docs_tool("docs_read", {"doc_id": saved["id"], "page": 3, "count": 1})
+        self.assertIn("--- Page 3 ---", read["content"])
+        self.assertEqual(read["next_page"], 4)
+        self.assertIn("error", self.m.read("../etc", 1))
+
+    def test_same_source_replaces_and_snippet_lists_docs(self) -> None:
+        first = self.m.add_document("texte " * 1500, "Fiche", "https://x.example/a", "Volets")
+        again = self.m.add_document("autre texte", "Fiche v2", "https://x.example/a", "Volets")
+        self.assertEqual((again["id"], again["replaced"]), (first["id"], True))
+        self.assertEqual(len(self.m.list_docs()), 1)
+        self.assertIn(f"{first['id']} : Fiche v2 — Volets (1 p.)", self.m.get_docs_snippet())
+        self.assertTrue(self.m.delete_document(first["id"]))
+        self.assertEqual(self.m.get_docs_snippet(), "")
+        self.assertIn("error", self.m.add_document("   ", "Vide", "s"))
+
+    def test_long_text_is_chunked(self) -> None:
+        pages = self.m.split_pages(("paragraphe " * 50 + "\n\n") * 40)
+        self.assertGreater(len(pages), 5)
+        self.assertTrue(all(len(p) <= self.m.CHUNK_CHARS for p in pages))
+
+    def test_save_from_url_uses_the_fetcher(self) -> None:
+        with mock.patch("bridge.providers.web_tools.fetch_document",
+                        return_value={"url": "https://a.example/n.pdf", "title": "Notice", "text": self.NOTICE}):
+            out = self.m.execute_docs_tool("docs_save", {"url": "https://a.example/n.pdf", "device": "PAC"})
+        self.assertEqual((out["title"], out["device"], out["source"]), ("Notice", "PAC", "https://a.example/n.pdf"))
+
+    def test_docs_and_honesty_rules_in_prompt(self) -> None:
+        from bridge.providers.common import build_system_prompt
+        self.m.add_document(self.NOTICE, "Notice Alfea", "u", "PAC")
+        with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            prompt = build_system_prompt(None, ["ha_get_state", "web_search"])
+        self.assertIn("BIBLIOTHÈQUE DE DOCUMENTS", prompt)
+        self.assertIn("Notice Alfea — PAC (4 p.)", prompt)
+        self.assertIn("Tes outils dans cette conversation : ha_get_state, web_search.", prompt)
+        self.assertIn("N'annonce une action comme faite", prompt)
+
+
+class TestServiceResult(unittest.TestCase):
+    def test_changed_states_are_compacted(self) -> None:
+        from bridge.providers.ha_tools import service_result
+        out = service_result([{"entity_id": "switch.ecs", "state": "on", "attributes": {"big": "x" * 1000}}])
+        self.assertEqual(out["changed_states"], [{"entity_id": "switch.ecs", "state": "on"}])
+        self.assertNotIn("note", out)
+
+    def test_no_change_warns_the_model(self) -> None:
+        from bridge.providers.ha_tools import service_result
+        out = service_result([])
+        self.assertTrue(out["success"])
+        self.assertIn("ha_get_state", out["note"])
+        resp = service_result({"changed_states": [], "service_response": {"x": 1}})
+        self.assertEqual(resp["service_response"], {"x": 1})
 
 
 if __name__ == "__main__":

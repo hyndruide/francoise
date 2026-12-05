@@ -32,6 +32,7 @@ def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18300
     data_dir = Path(tempfile.mkdtemp(prefix="chassitant-e2e-"))
     os.environ["CHASSITANT_NOTES_PATH"] = str(data_dir / "HA_NOTES.md")
+    os.environ["CHASSITANT_DOCS_DIR"] = str(data_dir / "docs")
     with mock.patch.object(AuthManager, "_read_addon_options", return_value={}):
         auth = AuthManager(config_dir=data_dir)
     # Keep /api/settings deterministic regardless of the host's /data/options.json.

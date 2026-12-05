@@ -70,6 +70,47 @@ def update_notes(req: Request) -> Response:
     return HTTPStatus.OK, result
 
 
+@router.route("GET", "/api/docs")
+def get_docs(req: Request) -> Response:
+    from bridge.providers.docs_tools import list_docs
+
+    return HTTPStatus.OK, {"success": True, "documents": list_docs()}
+
+
+@router.route("POST", "/api/docs")
+def add_doc(req: Request) -> Response:
+    """Add a document from a URL ({"url"}) or an uploaded file ({"file": {"name", "data": data URL}})."""
+    from bridge.attachments import AttachmentError, decode_file
+    from bridge.providers import docs_tools
+
+    body = req.body
+    title, device = str(body.get("title") or ""), str(body.get("device") or "")
+    try:
+        if body.get("file"):
+            item = decode_file(body["file"])
+            result = docs_tools.save_from_file(item["name"], item["data"], item["mime"], title, device)
+        elif str(body.get("url") or "").strip():
+            result = docs_tools.save_from_url(str(body["url"]).strip(), title, device)
+        else:
+            return HTTPStatus.BAD_REQUEST, {"success": False, "error": "url ou file requis"}
+    except AttachmentError as err:
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": str(err)}
+    except Exception as err:  # network, SSRF guard, unreadable file
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": str(err)}
+    if "error" in result:
+        return HTTPStatus.BAD_REQUEST, {"success": False, **result}
+    return HTTPStatus.OK, result
+
+
+@router.route("DELETE", "/api/docs/{doc_id}")
+def delete_doc(req: Request, doc_id: str) -> Response:
+    from bridge.providers.docs_tools import delete_document
+
+    if not delete_document(doc_id):
+        return HTTPStatus.NOT_FOUND, {"success": False, "error": "Document introuvable"}
+    return HTTPStatus.OK, {"success": True}
+
+
 @router.route("GET", "/api/personalities")
 def list_personalities(req: Request) -> Response:
     return HTTPStatus.OK, {"success": True, "personalities": req.app.auth_manager.get_personalities()}

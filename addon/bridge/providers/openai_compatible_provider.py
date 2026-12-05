@@ -310,8 +310,10 @@ class OpenAICompatibleProvider(BaseProvider):
         yield {"type": "status", "message": f"Connexion à {self.display_name} ({chosen_model})..."}
         yield {"type": "init", "conversation_id": conversation_id or "default"}
 
+        ha_tools_defs = get_tool_definitions()
+        tool_names = [d["function"]["name"] for d in ha_tools_defs + WEB_TOOL_DEFINITIONS]
         messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": build_system_prompt(pre_prompt)},
+            {"role": "system", "content": build_system_prompt(pre_prompt, tool_names)},
             *history_to_messages(history),
             {"role": "user", "content": openai_user_content(prompt, images, files)},
         ]
@@ -322,7 +324,6 @@ class OpenAICompatibleProvider(BaseProvider):
         start_time = time.time()
         max_tool_rounds = 10  # safety limit for tool calls loop
         final_round = False  # last request: tools disabled, the model must answer
-        ha_tools_defs = get_tool_definitions()
 
         for round_idx in range(max_tool_rounds + 1):
             if round_idx == max_tool_rounds and not final_round:

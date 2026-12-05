@@ -350,7 +350,8 @@ def _is_pdf(ctype: str, url: str, head: bytes) -> bool:
     return "pdf" in ctype or head.startswith(b"%PDF") or urllib.parse.urlparse(url).path.lower().endswith(".pdf")
 
 
-def web_fetch(url: str, offset: int = 0) -> Dict[str, Any]:
+def fetch_document(url: str) -> Dict[str, Any]:
+    """Whole readable text of a public page or PDF: {"url", "title", "text", "pages"?, "documents"?} or {"error"}."""
     _check_url(url)
     req = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain,application/pdf,*/*"}
@@ -384,6 +385,15 @@ def web_fetch(url: str, offset: int = 0) -> Dict[str, Any]:
             result["title"] = parser.title.strip()
             if parser.documents:
                 result["documents"] = parser.documents
+    result["text"] = text
+    return result
+
+
+def web_fetch(url: str, offset: int = 0) -> Dict[str, Any]:
+    result = fetch_document(url)
+    if "error" in result:
+        return result
+    text = result.pop("text")
     offset = max(0, min(int(offset or 0), len(text)))
     end = offset + MAX_PAGE_CHARS
     result["content"] = text[offset:end]

@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from bridge.attachments import HISTORY_IMAGE_NOTE, human_size, read_base64
 from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
+from bridge.providers.docs_tools import get_docs_snippet
 from bridge.providers.notes_tools import get_notes_snippet
 
 # Older turns beyond this are dropped from what is sent to the model; the
@@ -29,6 +30,9 @@ TOOLS_HINT = (
     "Quand tu établis un fait durable et vérifié (comportement réel d'un appareil, capteur peu fiable, consommation "
     "de référence mesurée, réglage décidé avec l'utilisateur), enregistre-le en une phrase datée sans attendre qu'on "
     "te le demande, et dis-le en une ligne. N'y mets jamais d'état du moment ni de supposition.\n"
+    "- Bibliothèque de documents (notices, fiches techniques) : pour une question sur le fonctionnement précis d'un "
+    "appareil, cherche d'abord avec docs_search puis lis la page avec docs_read, et cite le document et la page. "
+    "Quand tu trouves sur le web la notice d'un appareil de la maison, enregistre-la avec docs_save.\n"
     "- Tu as aussi accès à Internet : web_search pour chercher une information (actualités, prix, horaires, "
     "documentation, tout ce qui est récent ou hors de la maison), puis web_fetch pour lire une page trouvée. "
     "web_fetch lit aussi les PDF (notices, manuels) : suis les liens [texte](url) et la liste « documents » "
@@ -66,11 +70,27 @@ FULL_DELETE_HINT = (
 )
 
 
-def build_system_prompt(pre_prompt: Optional[str]) -> str:
-    """System prompt: user pre-prompt, then the pre-indexed HA inventory, then tool usage.
+HONESTY_HINT = (
+    "Règles d'exactitude (prioritaires) :\n"
+    "- Tes outils sont exactement ceux listés ci-dessous. Ne prétends jamais ne pas avoir l'un d'eux, ni en avoir un "
+    "autre ; en cas de doute sur ce que tu peux faire, réfère-toi à cette liste.\n"
+    "- N'annonce une action comme faite que si un outil l'a confirmée dans cette conversation. Après une commande "
+    "sur un appareil, vérifie son état avec ha_get_state avant de dire que c'est fait ; sinon dis que la commande "
+    "est envoyée et en attente.\n"
+    "- Ne dis jamais avoir vérifié, testé, consulté ou lu quelque chose sans l'avoir fait avec un outil.\n"
+    "- Sépare ce qui vient des données (outils, notes, documents) de tes connaissances générales. Pour un détail "
+    "propre à un appareil (modes, seuils, icônes, menus), appuie-toi sur les notes, la bibliothèque ou le web ; "
+    "sinon dis clairement que tu n'es pas sûr au lieu d'inventer des chiffres.\n"
+    "- Si l'utilisateur te contredit, revérifie avec tes outils avant de lui donner raison ou tort."
+)
+
+
+def build_system_prompt(pre_prompt: Optional[str], tool_names: Optional[List[str]] = None) -> str:
+    """System prompt: user pre-prompt, HA inventory, notes and documents, then tool usage and honesty rules.
 
     Kept free of timestamps or per-request values so it stays byte-identical
-    between turns (prompt caching).
+    between turns (prompt caching). ``tool_names``: the tools actually sent
+    with the request, listed so the model never denies or invents one.
     """
     parts: List[str] = []
     if pre_prompt and pre_prompt.strip():
@@ -88,9 +108,16 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
             f"{notes}\n"
             "Ces notes priment sur tes connaissances générales. Si l'une d'elles s'avère fausse ou dépassée, corrige-la."
         )
+    docs = get_docs_snippet()
+    if docs:
+        parts.append("--- BIBLIOTHÈQUE DE DOCUMENTS (docs_search / docs_read) ---\n" + docs)
     parts.append(TOOLS_HINT)
     if get_config_tool_definitions(wait=TURN_WAIT):
         parts.append(CONFIG_TOOLS_HINT + " " + (FULL_DELETE_HINT if get_mode() == "full" else ECO_DELETE_HINT))
+    honesty = HONESTY_HINT
+    if tool_names:
+        honesty += "\nTes outils dans cette conversation : " + ", ".join(tool_names) + "."
+    parts.append(honesty)
     return "\n\n".join(parts)
 
 
