@@ -40,6 +40,9 @@ def serve_static(handler: Any, web_dir: Path, rel_path: str) -> bool:
     handler.send_response(HTTPStatus.OK)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(content)))
+    # The app's own files change with every add-on update: always revalidate them,
+    # so a browser never keeps an old chat.js. Third-party libraries rarely change.
+    handler.send_header("Cache-Control", "private, max-age=604800" if rel_path.startswith("libs/") else "no-cache")
     handler.end_headers()
     handler.wfile.write(content)
     return True

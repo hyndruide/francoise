@@ -5,7 +5,10 @@
  * - ```mermaid : diagrams (flowchart, states, sequence, timeline, pie), drawn
  *   by mermaid.js, loaded only when the first diagram shows up (~2.7 MB).
  * - ```chart : measurements as JSON, drawn here: time series with uPlot,
- *   categories as SVG bars. One chart per unit (never two y-axes).
+ *   categories as SVG bars. One chart per unit (never two y-axes). A series
+ *   may name a Home Assistant entity ({"entity_id": ...}) instead of carrying
+ *   its data: the values are then fetched from the bridge (/api/chart-data),
+ *   so the assistant never copies hundreds of points into its reply.
  *
  * Blocks are drawn once the message is complete (not while it streams). The
  * source stays reachable ("Code"), the data as a table ("Tableau"), and the
@@ -26,6 +29,8 @@ const MAX_POINTS = 2000;
 const numberFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
 const fmt = (v) => (v == null || Number.isNaN(v) ? '—' : numberFormat.format(v));
 const withUnit = (v, unit) => (v == null ? '—' : `${fmt(v)}${unit ? ` ${unit}` : ''}`);
+
+import { apiCall } from './api.js';
 
 // --------------------------------------------------------------------------
 // Script loading (relative URLs: they follow the Home Assistant Ingress prefix)
@@ -138,13 +143,33 @@ function toNumber(value) {
 }
 
 /** Validate a ```chart JSON spec; returns {type, title, groups: [{unit, kind, xs, labels, series}]}. */
-export function parseChartSpec(text) {
-  let spec;
+export function readChartJson(text) {
   try {
-    spec = JSON.parse(text);
+    return JSON.parse(text);
   } catch (e) {
     throw new Error(`JSON invalide (${e.message})`);
   }
+}
+
+const isReference = (s) => s && typeof s.entity_id === 'string' && !Array.isArray(s.data);
+
+/** Replace the series that name an entity by their values, fetched from Home Assistant. */
+async function resolveEntitySeries(spec) {
+  if (!Array.isArray(spec?.series) || !spec.series.some(isReference)) return { spec, warnings: [] };
+  const result = await apiCall('api/chart-data', { method: 'POST', body: JSON.stringify({ spec }) });
+  return { spec: { ...spec, series: result.series || [] }, warnings: result.warnings || [] };
+}
+
+/** Short French label of a timestamp, as precise as the spacing of the points. */
+function timeLabel(t, step) {
+  const d = new Date(t * 1000);
+  if (step >= 28 * 86400) return d.toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' });
+  const day = d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  return step >= 86400 ? day : `${day} ${d.getHours()}h`;
+}
+
+export function parseChartSpec(input) {
+  const spec = typeof input === 'string' ? readChartJson(input) : input;
   if (!spec || !Array.isArray(spec.series) || !spec.series.length) {
     throw new Error('« series » doit être une liste non vide');
   }
@@ -186,8 +211,17 @@ export function parseChartSpec(text) {
       });
       return { ...s, ys };
     });
+    if (type === 'bar' && kind === 'time') {
+      // Bars per period (day, month...): dates become category labels.
+      const step = Math.min(...xs.slice(1).map((x, i) => x - xs[i]).filter((d) => d > 0), Infinity);
+      labels = xs.map((x) => timeLabel(x, Number.isFinite(step) ? step : 86400));
+      return { unit, kind: 'category', xs: xs.map((_, i) => i), labels, series: aligned };
+    }
     return { unit, kind, xs, labels, series: aligned };
   });
+  if (!groups.some((g) => g.series.some((s) => s.ys.some((v) => v != null)))) {
+    throw new Error('aucune valeur à dessiner');
+  }
   return { type, title: String(spec.title || ''), groups };
 }
 
@@ -558,17 +592,29 @@ export function renderVisuals(container) {
       return;
     }
 
-    let spec;
+    let raw;
     try {
-      spec = parseChartSpec(source);
+      raw = readChartJson(source);
     } catch (err) {
       const block = buildBlock(codeContainer, 'chart', 'Graphique');
       showError(block, codeContainer, `Graphique illisible : ${err.message}`);
       return;
     }
-    const block = buildBlock(codeContainer, 'chart', spec.title || 'Graphique');
-    drawChart(block.querySelector('.visual-body'), spec).catch((err) =>
-      showError(block, codeContainer, `Graphique impossible à dessiner : ${err.message}`),
-    );
+    const block = buildBlock(codeContainer, 'chart', String(raw?.title || '') || 'Graphique');
+    const body = block.querySelector('.visual-body');
+    if (Array.isArray(raw?.series) && raw.series.some(isReference)) {
+      body.querySelector('.visual-loading').textContent = 'Récupération des mesures dans Home Assistant…';
+    }
+    resolveEntitySeries(raw)
+      .then(async ({ spec, warnings }) => {
+        await drawChart(body, parseChartSpec(spec));
+        if (warnings.length) {
+          const note = document.createElement('div');
+          note.className = 'chart-warning';
+          note.textContent = warnings.join(' ');
+          body.appendChild(note);
+        }
+      })
+      .catch((err) => showError(block, codeContainer, `Graphique impossible à dessiner : ${err.message}`));
   });
 }
