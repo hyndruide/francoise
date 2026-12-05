@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from bridge.providers.ha_history_tools import HISTORY_TOOL_DEFINITIONS, execute_history_tool, is_history_tool
 from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, is_config_tool
+from bridge.providers.notes_tools import NOTES_TOOL_NAME, get_notes_tool_definitions, update_notes
 from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
 
 logger = logging.getLogger("chassitant.providers.ha_tools")
@@ -175,7 +176,8 @@ HA_TOOL_DEFINITIONS = [
 
 def get_tool_definitions() -> List[Dict[str, Any]]:
     """Home Assistant tools: read/control ones, history/statistics + ha-mcp configuration tools when available."""
-    return HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_config_tool_definitions(wait=TURN_WAIT)
+    return (HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_notes_tool_definitions()
+            + get_config_tool_definitions(wait=TURN_WAIT))
 
 
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -184,6 +186,8 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         return execute_web_tool(tool_name, arguments)
     if is_config_tool(tool_name):
         return execute_config_tool(tool_name, arguments)
+    if tool_name == NOTES_TOOL_NAME:
+        return update_notes(arguments or {})
     token = get_token()
     base_url = get_base_url()
 

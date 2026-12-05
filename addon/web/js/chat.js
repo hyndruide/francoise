@@ -40,6 +40,7 @@ export function getToolFriendlyName(toolName, params) {
     ha_config_set_automation: "Création d'une automatisation",
     ha_get_history: "Historique des états et mesures",
     ha_get_statistics: "Statistiques long terme (énergie, moyennes)",
+    ha_notes_update: "Mise à jour des notes de la maison",
     ha_get_logs: "Consultation des journaux Home Assistant",
     ha_manage_app: "Gestion des modules et add-ons",
     ha_get_app: "Statut des modules et add-ons",

@@ -24,6 +24,7 @@ from bridge.providers.common import CODE_EXECUTION_HINT, build_system_prompt, cl
 from bridge.providers.ha_mcp_tools import is_config_tool
 from bridge.providers.ha_history_tools import is_history_tool, valid_history_input
 from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
+from bridge.providers.notes_tools import NOTES_TOOL_NAME, valid_notes_input
 
 logger = logging.getLogger("chassitant.providers.anthropic")
 
@@ -153,6 +154,8 @@ def _valid_tool_input(name: str, args: Any) -> bool:
         )
     if name == "ha_search":
         return all(isinstance(args.get(k, ""), str) for k in ("domain", "query"))
+    if name == NOTES_TOOL_NAME:
+        return valid_notes_input(args)
     if is_history_tool(name):
         return valid_history_input(name, args)
     if is_config_tool(name):

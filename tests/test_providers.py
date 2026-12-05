@@ -21,6 +21,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# House notes go to a throwaway file, never to the developer's addon/HA_NOTES.md.
+os.environ["CHASSITANT_NOTES_PATH"] = os.path.join(tempfile.mkdtemp(), "HA_NOTES.md")
 from fakes import make_pdf  # noqa: E402
 
 from bridge.auth_manager import AuthManager  # noqa: E402
@@ -249,7 +251,7 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
             events = self.run_stream()
         search.assert_called_once_with("prix fioul")
         names = [t["function"]["name"] for t in self.backend.requests[0]["body"]["tools"]]
-        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
                                  "web_search", "web_fetch"])
         self.assertEqual(events[-1]["response"], "Environ 1,10 €/L.")
 
@@ -399,14 +401,14 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual(body["cache_control"], {"type": "ephemeral"})
         self.assertTrue(body["system"].startswith("Sois bref."))
         self.assertEqual([t["name"] for t in body["tools"]],
-                         ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+                         ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
                           "web_search", "web_fetch", "code_execution"])
-        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:5]))
-        self.assertEqual([t["type"] for t in body["tools"][5:]],
+        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:6]))
+        self.assertEqual([t["type"] for t in body["tools"][6:]],
                          ["web_search_20260209", "web_fetch_20260209", "code_execution_20260521"])
         self.assertIn("code_execution", body["system"])
         self.assertNotIn("container", body)  # no sandbox yet in a new conversation
-        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][5:]))
+        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][6:]))
         self.assertNotIn("thinking", body)  # adaptive by default on current models
         self.assertNotIn("temperature", body)
         self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
@@ -443,7 +445,7 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("fallbacks", req["body"])
         self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
         self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
-        self.assertEqual([t.get("type") for t in req["body"]["tools"][5:]],
+        self.assertEqual([t.get("type") for t in req["body"]["tools"][6:]],
                          ["web_search_20250305", "web_fetch_20250910", "code_execution_20260521"])
 
     def test_tool_loop(self) -> None:
@@ -1085,7 +1087,7 @@ class TestHaMcpTools(unittest.TestCase):
         from bridge.providers.common import build_system_prompt
         from bridge.providers.ha_tools import get_tool_definitions
         names = [d["function"]["name"] for d in get_tool_definitions()]
-        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics", "ha_notes_update",
                                  "ha_config_set_script"])
         with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
             self.assertIn("ha_config_set_automation", build_system_prompt(None))
@@ -1280,6 +1282,52 @@ class TestHistoryTools(unittest.TestCase):
         run.assert_called_once()
         self.assertTrue(_valid_tool_input("ha_get_history", {"entity_ids": ["sensor.x"]}))
         self.assertFalse(_valid_tool_input("ha_get_statistics", {"statistic_ids": []}))
+
+
+class TestHouseNotes(unittest.TestCase):
+    def setUp(self) -> None:
+        from bridge.providers import notes_tools
+        self.m = notes_tools
+        self.path = Path(tempfile.mkdtemp()) / "HA_NOTES.md"
+        patch = mock.patch.dict(os.environ, {"CHASSITANT_NOTES_PATH": str(self.path)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_add_groups_by_topic_and_dates_notes(self) -> None:
+        from bridge.providers.ha_tools import execute_ha_tool
+        self.assertTrue(execute_ha_tool("ha_notes_update", {"action": "add", "topic": "PAC Alfea", "text": "Mode Éco : relance vers 44 °C."})["success"])
+        self.m.update_notes({"action": "add", "topic": "Volets", "text": "Volet rue : assumed_state."})
+        self.m.update_notes({"action": "add", "topic": "PAC Alfea", "text": "Capteur résistance peu fiable."})
+        dup = self.m.update_notes({"action": "add", "topic": "PAC Alfea", "text": "Capteur résistance peu fiable."})
+        text = self.path.read_text(encoding="utf-8")
+        self.assertEqual(dup["note"], "Déjà enregistré.")
+        self.assertTrue(text.startswith("# Notes de la maison"))
+        pac = text.split("## PAC Alfea\n")[1].split("\n\n## ")[0].splitlines()
+        self.assertEqual(len(pac), 2)
+        self.assertRegex(pac[1], r"^- \[\d{4}-\d{2}-\d{2}\] Capteur résistance peu fiable\.$")
+        self.assertIn("## Volets", text)
+
+    def test_replace_delete_and_limits(self) -> None:
+        self.m.update_notes({"action": "add", "text": "Consigne ECS 54 °C."})
+        self.assertIn("error", self.m.update_notes({"action": "replace", "old_text": "absent", "text": "x"}))
+        self.assertTrue(self.m.update_notes({"action": "replace", "old_text": "54 °C", "text": "55 °C"})["success"])
+        self.assertIn("55 °C", self.path.read_text(encoding="utf-8"))
+        self.m.update_notes({"action": "delete", "old_text": "Consigne ECS"})
+        self.assertNotIn("Consigne", self.path.read_text(encoding="utf-8"))
+        with mock.patch.object(self.m, "MAX_NOTES_CHARS", 200):
+            self.m.update_notes({"action": "add", "text": "a" * 100})
+            full = self.m.update_notes({"action": "add", "text": "b" * 100})
+        self.assertIn("Notes pleines", full["error"])
+        self.assertIn("error", self.m.update_notes({"action": "oops"}))
+
+    def test_notes_reach_the_system_prompt_fresh(self) -> None:
+        from bridge.providers.common import build_system_prompt
+        with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
+            self.assertNotIn("NOTES DE LA MAISON", build_system_prompt(None))
+            self.m.update_notes({"action": "add", "topic": "PAC", "text": "Priorité ECS : chauffage en pause."})
+            prompt = build_system_prompt(None)
+        self.assertIn("NOTES DE LA MAISON", prompt)
+        self.assertIn("Priorité ECS : chauffage en pause.", prompt)
 
 
 if __name__ == "__main__":

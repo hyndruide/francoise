@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from bridge.attachments import HISTORY_IMAGE_NOTE, human_size, read_base64
 from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
+from bridge.providers.notes_tools import get_notes_snippet
 
 # Older turns beyond this are dropped from what is sent to the model; the
 # conversation "compact" action summarizes long threads anyway.
@@ -24,6 +25,10 @@ TOOLS_HINT = (
     "sur une période (31 jours au plus) ; ha_get_statistics donne les statistiques long terme du Recorder par "
     "heure, jour, semaine ou mois ('change' = consommation de la période, en kWh pour l'énergie). "
     "Pour comparer des consommations d'un jour ou d'un mois à l'autre, utilise ha_get_statistics.\n"
+    "- ha_notes_update tient la mémoire persistante de la maison (notes relues à chaque conversation). "
+    "Quand tu établis un fait durable et vérifié (comportement réel d'un appareil, capteur peu fiable, consommation "
+    "de référence mesurée, réglage décidé avec l'utilisateur), enregistre-le en une phrase datée sans attendre qu'on "
+    "te le demande, et dis-le en une ligne. N'y mets jamais d'état du moment ni de supposition.\n"
     "- Tu as aussi accès à Internet : web_search pour chercher une information (actualités, prix, horaires, "
     "documentation, tout ce qui est récent ou hors de la maison), puis web_fetch pour lire une page trouvée. "
     "web_fetch lit aussi les PDF (notices, manuels) : suis les liens [texte](url) et la liste « documents » "
@@ -75,6 +80,13 @@ def build_system_prompt(pre_prompt: Optional[str]) -> str:
         parts.append(
             f"--- INVENTAIRE & CAPTEURS HOME ASSISTANT ACTUELS ---\n{ctx}\n"
             "Utilise directement ces entités pour répondre ou piloter la maison."
+        )
+    notes = get_notes_snippet()
+    if notes:
+        parts.append(
+            "--- NOTES DE LA MAISON (ce qui a été appris lors des conversations précédentes) ---\n"
+            f"{notes}\n"
+            "Ces notes priment sur tes connaissances générales. Si l'une d'elles s'avère fausse ou dépassée, corrige-la."
         )
     parts.append(TOOLS_HINT)
     if get_config_tool_definitions(wait=TURN_WAIT):
