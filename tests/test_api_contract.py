@@ -49,10 +49,12 @@ PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("GET", "/api/providers/quota"),
     ("GET", "/api/settings"),
     ("GET", "/api/personalities"),
+    ("GET", "/api/notes"),
     ("GET", "/api/mcp/list"),
     ("GET", "/api/models"),
     ("GET", "/api/inventory"),
     ("POST", "/api/settings"),
+    ("POST", "/api/notes"),
     ("POST", "/api/providers/select"),
     ("POST", "/api/providers/config"),
     ("POST", "/api/conversations"),
@@ -426,6 +428,23 @@ class TestMiscApi(ApiContractTestCase):
         status, data, _ = self.call("POST", "/api/settings", raw_body=b"{not json")
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
+
+    def test_house_notes_read_and_save(self) -> None:
+        import os
+        path = Path(self.tmp) / "notes" / "HA_NOTES.md"
+        with mock.patch.dict(os.environ, {"CHASSITANT_NOTES_PATH": str(path)}):
+            status, data, _ = self.call("GET", "/api/notes")
+            self.assertEqual((status, data["notes"], data["max_chars"]), (200, "", 6000))
+            status, data, _ = self.call("POST", "/api/notes", {"notes": "## PAC\r\n- Priorité ECS.\n\n"})
+            self.assertEqual((status, data["notes"]), (200, "## PAC\n- Priorité ECS."))
+            self.assertEqual(path.read_text(encoding="utf-8"), "## PAC\n- Priorité ECS.\n")
+            self.assertEqual(self.call("GET", "/api/notes")[1]["notes"], "## PAC\n- Priorité ECS.")
+            status, data, _ = self.call("POST", "/api/notes", {"notes": "x" * 6001})
+            self.assertEqual(status, 400)
+            self.assertIn("trop longues", data["error"])
+            self.assertEqual(self.call("POST", "/api/notes", {})[0], 400)
+            self.assertEqual(self.call("POST", "/api/notes", {"notes": "  "})[0], 200)
+            self.assertFalse(path.exists())
 
     def test_wrong_method_on_known_route(self) -> None:
         status, data, _ = self.call("DELETE", "/api/settings")

@@ -4,6 +4,7 @@
 
 import { apiCall } from './api.js';
 import { loadInventory, renderInventoryTable, rescanInventory } from './inventory.js';
+import { initNotes, loadNotes, saveNotesIfChanged } from './notes.js';
 import { PERSONALITIES } from './personalities.js';
 import { loadProviderQuotas, loadRtkStatus } from './quota.js';
 import { el, state } from './state.js';
@@ -71,6 +72,7 @@ export function initSettingsModal() {
       renderInventoryTable(el.inventorySearch.value.trim().toLowerCase());
     });
   }
+  initNotes();
   el.btnCloseModal.addEventListener('click', closeSettings);
   el.settingsModal.addEventListener('click', (e) => {
     if (e.target === el.settingsModal) closeSettings();
@@ -89,6 +91,9 @@ export function initSettingsModal() {
       if (pane) pane.classList.add('active');
       if (targetId === 'tab-inventory') {
         loadInventory();
+      }
+      if (targetId === 'tab-notes') {
+        loadNotes();
       }
     });
   });
@@ -137,6 +142,8 @@ export function initSettingsModal() {
 
   // Save Settings
   el.btnSaveSettings.addEventListener('click', async () => {
+    // Edited notes are saved too; on error the modal stays open with the message.
+    if (!(await saveNotesIfChanged())) return;
     // Save active provider & specific configs
     if (el.selectProvider) {
       const chosenProvider = el.selectProvider.value;
@@ -353,6 +360,9 @@ export function openSettings(activeTabId = null) {
 
     if (activeTabId === 'tab-inventory') {
       loadInventory();
+    }
+    if (activeTabId === 'tab-notes') {
+      loadNotes();
     }
   }
 

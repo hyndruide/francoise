@@ -49,6 +49,27 @@ def update_settings(req: Request) -> Response:
     return HTTPStatus.OK, _settings_payload(auth)
 
 
+@router.route("GET", "/api/notes")
+def get_notes(req: Request) -> Response:
+    from bridge.providers.notes_tools import MAX_NOTES_CHARS, notes_path, read_notes
+
+    text = read_notes()
+    return HTTPStatus.OK, {"success": True, "notes": text, "chars": len(text),
+                           "max_chars": MAX_NOTES_CHARS, "path": str(notes_path())}
+
+
+@router.route("POST", "/api/notes")
+def update_notes(req: Request) -> Response:
+    from bridge.providers.notes_tools import save_notes
+
+    if not isinstance(req.body.get("notes"), str):
+        return HTTPStatus.BAD_REQUEST, {"success": False, "error": "notes (texte) requis"}
+    result = save_notes(req.body["notes"])
+    if "error" in result:
+        return HTTPStatus.BAD_REQUEST, {"success": False, **result}
+    return HTTPStatus.OK, result
+
+
 @router.route("GET", "/api/personalities")
 def list_personalities(req: Request) -> Response:
     return HTTPStatus.OK, {"success": True, "personalities": req.app.auth_manager.get_personalities()}
