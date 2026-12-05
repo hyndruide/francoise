@@ -57,6 +57,7 @@ PROTECTED_ROUTES: List[Tuple[str, str]] = [
     ("POST", "/api/settings"),
     ("POST", "/api/notes"),
     ("POST", "/api/docs"),
+    ("POST", "/api/chart-data"),
     ("POST", "/api/providers/select"),
     ("POST", "/api/providers/config"),
     ("POST", "/api/conversations"),
@@ -464,6 +465,16 @@ class TestMiscApi(ApiContractTestCase):
             self.assertEqual(self.call("POST", "/api/docs", {"url": "http://127.0.0.1/x.pdf"})[0], 400)
             self.assertEqual(self.call("DELETE", f"/api/docs/{doc['id']}")[0], 200)
             self.assertEqual(self.call("DELETE", f"/api/docs/{doc['id']}")[0], 404)
+
+    def test_chart_data(self) -> None:
+        import os
+        self.assertEqual(self.call("POST", "/api/chart-data", {})[0], 400)
+        inline = {"series": [{"name": "A", "data": [["x", 1]]}]}
+        status, data, _ = self.call("POST", "/api/chart-data", {"spec": inline})
+        self.assertEqual((status, data["series"]), (200, inline["series"]))
+        with mock.patch.dict(os.environ, {"SUPERVISOR_TOKEN": "", "HOMEASSISTANT_TOKEN": ""}):
+            status, data, _ = self.call("POST", "/api/chart-data", {"spec": {"series": [{"entity_id": "sensor.t"}]}})
+        self.assertEqual(status, 503)
 
     def test_wrong_method_on_known_route(self) -> None:
         status, data, _ = self.call("DELETE", "/api/settings")

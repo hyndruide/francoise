@@ -1288,6 +1288,70 @@ class TestHistoryTools(unittest.TestCase):
         self.assertFalse(_valid_tool_input("ha_get_statistics", {"statistic_ids": []}))
 
 
+class TestChartData(unittest.TestCase):
+    """```chart blocks naming entities: the values come from Home Assistant, not from the reply."""
+
+    def setUp(self) -> None:
+        from zoneinfo import ZoneInfo
+        from bridge.providers import chart_data, ha_history_tools
+        self.m = chart_data
+        patch = mock.patch.object(ha_history_tools, "_home_tz", return_value=ZoneInfo("Europe/Paris"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_statistics_series_with_default_stat_and_history_fallback(self) -> None:
+        hour = 3600000
+        t0 = 1764889200000  # 2025-12-05T00:00+01:00
+        stats = {"sensor.pac_kwh": [{"start": t0 + i * hour, "change": 0.5 + i, "mean": None, "state": 100 + i}
+                                    for i in range(3)]}
+        meta = [{"statistic_id": "sensor.pac_kwh", "name": "PAC", "statistics_unit_of_measurement": "kWh",
+                 "has_sum": True}]
+        history = {"sensor.text": {"name": "Ext", "unit": "°C",
+                                   "points": [["2025-12-05T00:10:00+00:00", 7.5], ["2025-12-05T01:10:00+00:00", 8.0]]}}
+        spec = {"type": "line", "title": "PAC", "start": "2025-12-05", "end": "2025-12-06", "series": [
+            {"entity_id": "sensor.pac_kwh", "name": "Chauffage"},
+            {"entity_id": "sensor.text"},
+            {"name": "Calcul", "unit": "kWh", "data": [["2025-12-05T00:00:00+01:00", 1]]},
+            {"entity_id": "sensor.absent"},
+        ]}
+        with mock.patch.object(self.m.hist, "ws_commands", return_value=[stats, meta]) as ws, \
+                mock.patch.object(self.m, "_fetch_history", return_value=history) as fetch:
+            out = self.m.resolve_chart(spec, "http://ha", "t")
+        query = ws.call_args[0][2][0]
+        self.assertEqual((query["period"], query["start_time"]), ("hour", "2025-12-05T00:00:00+01:00"))
+        self.assertEqual(fetch.call_args[0][2], ["sensor.text", "sensor.absent"])
+        pac, ext, calc = out["series"]
+        self.assertEqual((pac["name"], pac["unit"]), ("Chauffage", "kWh"))
+        self.assertEqual(pac["data"][0], ["2025-12-05T00:00:00+01:00", 0.5])  # change, not the meter state
+        self.assertEqual((ext["name"], ext["unit"], ext["data"][0]), ("Ext", "°C", ["2025-12-05T01:10:00+01:00", 7.5]))
+        self.assertEqual(calc["name"], "Calcul")
+        self.assertIn("sensor.absent", out["warnings"][0])
+
+    def test_raw_period_and_limits(self) -> None:
+        spec = {"period": "raw", "hours": 6, "series": [{"entity_id": "sensor.t", "stat": "max"}]}
+        history = {"sensor.t": {"name": None, "unit": "°C", "points": [["2025-12-05T00:00:00+00:00", 1.0]]}}
+        with mock.patch.object(self.m.hist, "ws_commands") as ws, \
+                mock.patch.object(self.m, "_fetch_history", return_value=history):
+            out = self.m.resolve_chart(spec, "http://ha", "t")
+        ws.assert_not_called()
+        self.assertEqual(out["series"][0]["name"], "sensor.t")
+        too_many = {"series": [{"entity_id": f"sensor.s{i}"} for i in range(11)]}
+        self.assertIn("error", self.m.resolve_chart(too_many, "http://ha", "t"))
+        self.assertIn("error", self.m.resolve_chart({"series": []}, "http://ha", "t"))
+        bad = {"start": "2025-12-06", "end": "2025-12-05", "series": [{"entity_id": "sensor.t"}]}
+        self.assertIn("Période invalide", self.m.resolve_chart(bad, "http://ha", "t")["error"])
+
+    def test_meter_falls_back_to_mean_when_change_is_missing(self) -> None:
+        rows = [{"start": 1764889200000, "change": None, "mean": 21.5}]
+        self.assertEqual(self.m._pick_stat(None, {"has_sum": True}, rows), "mean")
+        self.assertEqual(self.m._pick_stat("max", {}, [{"max": 3}]), "max")
+
+    def test_system_prompt_asks_for_entity_charts(self) -> None:
+        from bridge.providers.common import VISUALS_HINT
+        self.assertIn("entity_id", VISUALS_HINT)
+        self.assertIn("Ne recopie jamais", VISUALS_HINT)
+
+
 class TestHouseNotes(unittest.TestCase):
     def setUp(self) -> None:
         from bridge.providers import notes_tools

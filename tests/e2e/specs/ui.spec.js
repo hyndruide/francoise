@@ -179,7 +179,7 @@ test('draws mermaid diagrams and charts once the reply is complete', async ({ pa
   await expect(diagram.locator('.mermaid-figure')).toContainText('Vanne 3 voies');
 
   const charts = last.locator('.visual-chart');
-  await expect(charts).toHaveCount(3);
+  await expect(charts).toHaveCount(4);
   const line = charts.nth(0);
   await expect(line.locator('.visual-title')).toHaveText('Température du ballon');
   await expect(line.locator('.uplot canvas')).toBeVisible();
@@ -196,6 +196,12 @@ test('draws mermaid diagrams and charts once the reply is complete', async ({ pa
   // A broken spec shows the error and its code instead of a chart.
   await expect(charts.nth(2).locator('.visual-error')).toContainText('data');
   await expect(charts.nth(2).locator('.code-block-container')).toBeVisible();
+  // A chart naming an entity gets its values from the bridge, not from the reply.
+  const entity = charts.nth(3);
+  await expect(entity.locator('.visual-title')).toHaveText('Chauffage par jour');
+  await expect(entity.locator('.chart-bar')).toHaveCount(3);
+  await expect(entity.locator('.chart-plot svg')).toContainText('4 déc.');
+  await expect(last.locator('.visual-pending')).toHaveCount(0);
 
   // Code toggle, and drawn diagrams survive a reload (rendered from history).
   await diagram.locator('[data-action="code"]').click();

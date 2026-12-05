@@ -49,7 +49,20 @@ flowchart LR
 ```chart
 {"series": [{"name": "x", "data": "pas une liste"}]}
 ```
+
+```chart
+{"type": "bar", "title": "Chauffage par jour", "period": "day", "start": "2026-12-03", "end": "2026-12-06",
+ "series": [{"entity_id": "sensor.pac_chauffage", "name": "Chauffage", "stat": "change"}]}
+```
 """
+
+
+def fake_chart_values(spec, base_url, token):
+    """/api/chart-data without Home Assistant: fixed daily values for the entity series."""
+    days = ["2026-12-03T00:00:00+01:00", "2026-12-04T00:00:00+01:00", "2026-12-05T00:00:00+01:00"]
+    series = [{"name": s.get("name") or s["entity_id"], "unit": "kWh", "data": [[d, v] for d, v in zip(days, [11.86, 12.98, 12.02])]}
+              if s.get("entity_id") else s for s in spec["series"]]
+    return {"series": series, "warnings": []}
 
 
 def reply_for(prompt: str) -> str:
@@ -69,6 +82,10 @@ def main() -> None:
         auth = AuthManager(config_dir=data_dir)
     # Keep /api/settings deterministic regardless of the host's /data/options.json.
     AuthManager._read_addon_options = staticmethod(lambda: {})  # type: ignore[assignment]
+
+    from bridge.providers import chart_data, ha_tools
+    mock.patch.object(chart_data, "resolve_chart", side_effect=fake_chart_values).start()
+    mock.patch.object(ha_tools, "get_token", return_value="fake-token").start()
 
     provider = FakeProvider(reply_fn=reply_for)
     server = ChassitantBridgeServer(

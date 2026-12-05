@@ -277,9 +277,14 @@ export function setupCodeBlockActions(container, { streaming = false } = {}) {
     header.className = 'code-block-header';
     const visualLang = lang === 'mermaid' || lang === 'chart';
     header.innerHTML = `
-      <span>${visualLang && streaming ? `${lang} — dessiné à la fin de la réponse` : lang}</span>
+      <span>${lang}</span>
       <button class="btn-copy-code" title="Copier le code">📋 Copier</button>
     `;
+    if (visualLang && streaming) {
+      // Still being written: a compact placeholder instead of the raw source.
+      wrapper.classList.add('visual-pending');
+      header.innerHTML = `<span>${lang === 'chart' ? '📊 Graphique' : '🧩 Schéma'} en préparation… dessiné à la fin de la réponse</span>`;
+    }
 
     pre.parentNode.insertBefore(wrapper, pre);
     wrapper.appendChild(header);
@@ -292,7 +297,7 @@ export function setupCodeBlockActions(container, { streaming = false } = {}) {
     }
 
     const copyBtn = header.querySelector('.btn-copy-code');
-    copyBtn.addEventListener('click', async () => {
+    copyBtn?.addEventListener('click', async () => {
       const textToCopy = (code ? (code.innerText || code.textContent || '') : (pre.innerText || pre.textContent || '')).trim();
       const ok = await copyToClipboard(textToCopy);
       if (ok) {

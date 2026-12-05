@@ -2471,3 +2471,20 @@ details.reasoning-details[open] summary {
 .visual-chart .u-legend .u-marker {
   border-radius: 3px;
 }
+
+/* A diagram or chart still being written: only a one-line placeholder. */
+.code-block-container.visual-pending pre {
+  display: none;
+}
+
+.code-block-container.visual-pending .code-block-header {
+  border-bottom: none;
+  color: var(--text-secondary, #9da7b3);
+  font-style: italic;
+}
+
+.chart-warning {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #d28e05;
+}

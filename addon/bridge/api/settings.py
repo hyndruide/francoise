@@ -111,6 +111,15 @@ def delete_doc(req: Request, doc_id: str) -> Response:
     return HTTPStatus.OK, {"success": True}
 
 
+@router.route("POST", "/api/chart-data")
+def chart_data(req: Request) -> Response:
+    """Values of a ```chart block whose series name Home Assistant entities."""
+    from bridge.providers.chart_data import chart_data as resolve
+
+    status, payload = resolve(req.body.get("spec"))
+    return status, {"success": status == 200, **payload}
+
+
 @router.route("GET", "/api/personalities")
 def list_personalities(req: Request) -> Response:
     return HTTPStatus.OK, {"success": True, "personalities": req.app.auth_manager.get_personalities()}
