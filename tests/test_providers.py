@@ -315,7 +315,8 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # Claude provider (real SDK against a fake Messages API)
 # --------------------------------------------------------------------------- #
-def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = "claude-opus-5-5") -> Callable[[BaseHTTPRequestHandler], None]:
+def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = "claude-opus-5-5",
+                   container: Optional[str] = None) -> Callable[[BaseHTTPRequestHandler], None]:
     """Stream a Messages API response made of text and tool_use blocks."""
     events: List[Tuple[Optional[str], Dict[str, Any]]] = [("message_start", {
         "type": "message_start",
@@ -328,7 +329,7 @@ def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = 
             events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}))
             for piece in (block["text"][: len(block["text"]) // 2], block["text"][len(block["text"]) // 2:]):
                 events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": piece}}))
-        elif block["type"] == "web_search_tool_result":
+        elif block["type"].endswith("_tool_result"):
             events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": block}))
         else:
             events.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": {
@@ -336,8 +337,10 @@ def claude_message(blocks: List[Dict[str, Any]], stop_reason: str, model: str = 
             events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {
                 "type": "input_json_delta", "partial_json": block["raw_input"]}}))
         events.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
-    events.append(("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-                                     "usage": {"output_tokens": 20}}))
+    delta: Dict[str, Any] = {"stop_reason": stop_reason, "stop_sequence": None}
+    if container:
+        delta["container"] = {"id": container, "expires_at": "2026-12-05T12:00:00Z"}
+    events.append(("message_delta", {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 20}}))
     events.append(("message_stop", {"type": "message_stop"}))
     return lambda h: send_sse(h, events)
 
@@ -381,9 +384,12 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual(body["cache_control"], {"type": "ephemeral"})
         self.assertTrue(body["system"].startswith("Sois bref."))
         self.assertEqual([t["name"] for t in body["tools"]],
-                         ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch"])
+                         ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch", "code_execution"])
         self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:3]))
-        self.assertEqual([t["type"] for t in body["tools"][3:]], ["web_search_20260209", "web_fetch_20260209"])
+        self.assertEqual([t["type"] for t in body["tools"][3:]],
+                         ["web_search_20260209", "web_fetch_20260209", "code_execution_20260521"])
+        self.assertIn("code_execution", body["system"])
+        self.assertNotIn("container", body)  # no sandbox yet in a new conversation
         self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][3:]))
         self.assertNotIn("thinking", body)  # adaptive by default on current models
         self.assertNotIn("temperature", body)
@@ -421,7 +427,8 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("fallbacks", req["body"])
         self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
         self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
-        self.assertEqual([t.get("type") for t in req["body"]["tools"][3:]], ["web_search_20250305", "web_fetch_20250910"])
+        self.assertEqual([t.get("type") for t in req["body"]["tools"][3:]],
+                         ["web_search_20250305", "web_fetch_20250910", "code_execution_20260521"])
 
     def test_tool_loop(self) -> None:
         self.backend.responses += [
@@ -464,6 +471,39 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual((start["tool"], start["parameters"]), ("web_search", {"query": "météo Paris"}))
         self.assertEqual(json.loads(end["output"]), [{"title": "Météo Paris", "url": "https://meteo.example/paris"}])
         self.assertEqual(events[-1]["response"], "Il pleuvra.")
+
+    def test_code_execution_is_shown_and_its_container_reused(self) -> None:
+        run = {"type": "server_tool_use", "id": "srvtoolu_1", "name": "bash_code_execution",
+               "raw_input": '{"command": "python3 -c \'print(12*0.2516)\'"}'}
+        result = {"type": "bash_code_execution_tool_result", "tool_use_id": "srvtoolu_1", "content": {
+            "type": "bash_code_execution_result", "stdout": "3.0192\n", "stderr": "", "return_code": 0, "content": []}}
+        self.backend.responses += [
+            claude_message([run, result, {"type": "text", "text": "Environ 3,02 €."}], "end_turn", container="container_1"),
+            claude_message([{"type": "text", "text": "Toujours là."}], "end_turn", container="container_1"),
+        ]
+        with mock.patch("bridge.providers.anthropic_provider.execute_ha_tool") as tool:
+            events = self.run_stream(prompt="Combien coûtent 12 kWh ?", conversation_id="conv-1")
+        tool.assert_not_called()  # runs in Anthropic's sandbox, not in the add-on
+        start = next(e for e in events if e["type"] == "tool_start")
+        end = next(e for e in events if e["type"] == "tool_end")
+        self.assertEqual(start["tool"], "bash_code_execution")
+        self.assertEqual(json.loads(end["output"]), {"return_code": 0, "stdout": "3.0192\n", "stderr": ""})
+        self.assertEqual(events[-1]["response"], "Environ 3,02 €.")
+        # The next turn of the same conversation goes back to the same sandbox.
+        self.run_stream(prompt="Et le fichier ?", conversation_id="conv-1")
+        self.assertEqual(self.backend.requests[1]["body"]["container"], "container_1")
+
+    def test_expired_container_starts_a_new_one(self) -> None:
+        self.provider._remember_container("conv-1", "container_old")
+        self.backend.responses += [
+            lambda h: send_json(h, 400, {"type": "error", "error": {
+                "type": "invalid_request_error", "message": "container container_old has expired"}}),
+            claude_message([{"type": "text", "text": "ok"}], "end_turn"),
+        ]
+        events = self.run_stream(conversation_id="conv-1")
+        self.assertEqual(self.backend.requests[0]["body"]["container"], "container_old")
+        self.assertNotIn("container", self.backend.requests[1]["body"])
+        self.assertEqual(events[-1]["response"], "ok")
 
     def test_invalid_tool_input_is_not_executed(self) -> None:
         self.backend.responses += [
