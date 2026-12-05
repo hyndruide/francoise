@@ -798,6 +798,78 @@ class TestWebTools(unittest.TestCase):
         for url in ("http://127.0.0.1:8123/api/states", "http://192.168.1.1/", "http://localhost/", "file:///etc/passwd"):
             self.assertIn("error", execute_web_tool("web_fetch", {"url": url}), url)
 
+    @staticmethod
+    def _fake_response(body: bytes, ctype: str, url: str) -> Any:
+        from email.message import Message
+        headers = Message()
+        if ctype:
+            headers["Content-Type"] = ctype
+        resp = io.BytesIO(body)
+        resp.headers = headers  # type: ignore[attr-defined]
+        resp.geturl = lambda: url  # type: ignore[attr-defined]
+        return resp
+
+    def _fetch(self, body: bytes, ctype: str, url: str, **args: Any) -> Dict[str, Any]:
+        from bridge.providers import web_tools
+        with mock.patch.object(web_tools, "_is_public_host", return_value=True), \
+             mock.patch.object(web_tools, "_open", return_value=self._fake_response(body, ctype, url)):
+            return web_tools.execute_web_tool("web_fetch", {"url": url, **args})
+
+    def test_fetch_keeps_links_and_lists_documents_even_in_the_footer(self) -> None:
+        page = (
+            '<html><head><title>Alfea</title></head><body><nav><a href="/">Accueil</a></nav>'
+            '<p>Voir la <a href="/fiche">fiche <b>produit</b></a>.</p><a href="#top">haut</a>'
+            '<footer><h3>Notices</h3><a href="/docs/Notice%20alfea.pdf"><div>Notice utilisation alfea</div></a>'
+            '<a href="javascript:void(0)">x</a></footer></body></html>'
+        ).encode()
+        out = self._fetch(page, "text/html; charset=utf-8", "https://example.com/pompe/")
+        self.assertEqual(out["title"], "Alfea")
+        self.assertIn("[fiche produit](https://example.com/fiche)", out["content"])
+        self.assertNotIn("Accueil", out["content"])  # navigation chrome stays out of the text
+        self.assertEqual(out["documents"], [
+            {"title": "Notice utilisation alfea", "url": "https://example.com/docs/Notice%20alfea.pdf"},
+        ])
+
+    def test_fetch_pages_through_long_content(self) -> None:
+        from bridge.providers.web_tools import MAX_PAGE_CHARS
+        body = ("a" * MAX_PAGE_CHARS + "suite").encode()
+        first = self._fetch(body, "text/plain", "https://example.com/long.txt")
+        self.assertEqual(first["next_offset"], MAX_PAGE_CHARS)
+        second = self._fetch(body, "text/plain", "https://example.com/long.txt", offset=first["next_offset"])
+        self.assertEqual(second["content"], "suite")
+        self.assertNotIn("next_offset", second)
+
+    def test_fetch_reads_a_pdf(self) -> None:
+        try:
+            import pypdf  # noqa: F401
+        except ImportError:
+            self.skipTest("pypdf not installed")
+        stream = b"BT /F1 12 Tf 72 720 Td (Mode ECO de la pompe) Tj ET"
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+        pdf, offsets = b"%PDF-1.4\n", []
+        for number, obj in enumerate(objects, 1):
+            offsets.append(len(pdf))
+            pdf += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+        xref = len(pdf)
+        pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+        pdf += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+        pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+        # Served as a generic binary type: the %PDF magic bytes are enough to recognise it.
+        out = self._fetch(pdf, "application/octet-stream", "https://example.com/download?id=42")
+        self.assertEqual(out["pages"], 1)
+        self.assertIn("Mode ECO de la pompe", out["content"])
+
+    def test_fetch_still_refuses_other_binaries(self) -> None:
+        out = self._fetch(b"\x89PNG....", "image/png", "https://example.com/a.png")
+        self.assertIn("non textuel", out["error"])
+
     def test_ha_tool_dispatch_needs_no_ha_token(self) -> None:
         from bridge.providers import ha_tools
         with mock.patch.object(ha_tools, "get_token", return_value=None), \

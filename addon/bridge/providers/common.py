@@ -22,6 +22,8 @@ TOOLS_HINT = (
     "Sans résultat, réponds avec ce que tu sais au lieu de multiplier les recherches.\n"
     "- Tu as aussi accès à Internet : web_search pour chercher une information (actualités, prix, horaires, "
     "documentation, tout ce qui est récent ou hors de la maison), puis web_fetch pour lire une page trouvée. "
+    "web_fetch lit aussi les PDF (notices, manuels) : suis les liens [texte](url) et la liste « documents » "
+    "qu'il renvoie, et utilise next_offset pour lire la suite d'un long document. "
     "N'utilise jamais Internet pour l'état de la maison. Cite tes sources (liens) quand tu t'appuies sur le web."
 )
 
