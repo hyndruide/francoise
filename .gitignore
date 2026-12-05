@@ -32,6 +32,7 @@ home-assistant.log
 
 # Generated at runtime (personal home inventory / chat history)
 HA_CONTEXT.md
+HA_NOTES.md
 conversations.json
 
 # Playwright e2e
