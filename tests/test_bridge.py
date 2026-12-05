@@ -158,7 +158,7 @@ class TestBridgeServer(unittest.TestCase):
             self.assertEqual(resp.status, HTTPStatus.OK)
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data.get("success"))
-            self.assertEqual(data.get("version"), "1.8.41")
+            self.assertEqual(data.get("version"), "1.8.42")
             self.assertIn("provider_authenticated", data)
             self.assertIn("active_provider", data)
             self.assertIsInstance(data.get("agy_installed"), bool)

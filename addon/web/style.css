@@ -2292,3 +2292,182 @@ details.reasoning-details[open] summary {
     grid-template-columns: 1fr;
   }
 }
+
+/* Diagrams (```mermaid) and charts (```chart) in messages */
+.visual-block {
+  margin: 12px 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.visual-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.visual-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.visual-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-visual {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.btn-visual:hover {
+  border-color: var(--border-color-hover);
+  color: var(--text-primary);
+}
+
+.visual-body {
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.visual-block > .code-block-container {
+  margin: 0 12px 12px;
+}
+
+.visual-loading,
+.visual-error {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.visual-error {
+  color: var(--color-danger);
+}
+
+.mermaid-figure {
+  display: flex;
+  justify-content: center;
+}
+
+.mermaid-figure {
+  min-width: min-content;
+}
+
+.chart-figure + .chart-figure {
+  margin-top: 16px;
+}
+
+.chart-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.chart-plot {
+  position: relative;
+  width: 100%;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.chart-tooltip {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color-hover);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.chart-tooltip strong {
+  color: var(--text-primary);
+}
+
+.chart-tooltip .chart-swatch {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.chart-tooltip-x {
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.chart-bar:hover {
+  opacity: 0.85;
+}
+
+.chart-table-wrap {
+  margin-top: 10px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.chart-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  width: 100%;
+}
+
+.chart-table th,
+.chart-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.chart-table th:first-child,
+.chart-table td:first-child {
+  text-align: left;
+}
+
+/* uPlot on the dark surface */
+.visual-chart .uplot {
+  font-family: var(--font-sans);
+}
+
+.visual-chart .u-legend {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.visual-chart .u-legend .u-marker {
+  border-radius: 3px;
+}

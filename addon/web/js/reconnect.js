@@ -165,7 +165,7 @@ export async function attachActiveStream(convId, turnSnapshot) {
           contentContainer.innerHTML = window.marked
             ? window.marked.parse(accumulatedText)
             : escapeHtml(accumulatedText).replace(/\n/g, '<br>');
-          setupCodeBlockActions(contentContainer);
+          setupCodeBlockActions(contentContainer, { streaming: true });
         }
         scrollToBottom();
       } else if (ev.type === 'finished') {

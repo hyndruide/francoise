@@ -35,9 +35,12 @@ export async function loadNotes() {
   if (!input) return;
   // Keep unsaved edits when the tab is reopened.
   if (input.value.trim() !== savedText) return;
+  const before = input.value;
   try {
     const data = await apiCall('/api/notes');
     maxChars = data.max_chars || maxChars;
+    // Typed while loading: keep the typing, it will be saved over the file.
+    if (input.value !== before) return;
     savedText = (data.notes || '').trim();
     input.value = savedText;
     setFeedback('');

@@ -70,6 +70,21 @@ FULL_DELETE_HINT = (
 )
 
 
+# Diagrams and charts, drawn by the chat UI from fenced code blocks.
+VISUALS_HINT = (
+    "Schémas et graphiques (dessinés dans le chat) : quand un visuel aide à comprendre (fonctionnement d'un "
+    "appareil, déroulé d'une automatisation, modes et transitions, comparaison avant/après), ajoute-le à ta "
+    "réponse ; jamais pour une réponse simple.\n"
+    "- Schéma : bloc ```mermaid (flowchart, stateDiagram-v2, sequenceDiagram, timeline ou pie), court et lisible : "
+    "15 éléments au plus, libellés courts entre guillemets.\n"
+    "- Mesures : bloc ```chart contenant uniquement du JSON : {\"type\": \"line\" ou \"bar\", \"title\": \"...\", "
+    "\"series\": [{\"name\": \"...\", \"unit\": \"°C\", \"data\": [[x, y], ...]}]}. x = date ISO "
+    "(\"2026-12-05T13:00:00+01:00\") pour une courbe dans le temps, ou texte (\"3 déc.\") pour des barres par "
+    "catégorie ; 300 points au plus par série. Les séries d'unités différentes sont dessinées en graphiques séparés.\n"
+    "- N'y mets que des faits vérifiés (outils, notes, documents), jamais de valeurs inventées ou « typiques »."
+)
+
+
 HONESTY_HINT = (
     "Règles d'exactitude (prioritaires) :\n"
     "- Tes outils sont exactement ceux listés ci-dessous. Ne prétends jamais ne pas avoir l'un d'eux, ni en avoir un "
@@ -114,6 +129,7 @@ def build_system_prompt(pre_prompt: Optional[str], tool_names: Optional[List[str
     parts.append(TOOLS_HINT)
     if get_config_tool_definitions(wait=TURN_WAIT):
         parts.append(CONFIG_TOOLS_HINT + " " + (FULL_DELETE_HINT if get_mode() == "full" else ECO_DELETE_HINT))
+    parts.append(VISUALS_HINT)
     honesty = HONESTY_HINT
     if tool_names:
         honesty += "\nTes outils dans cette conversation : " + ", ".join(tool_names) + "."
