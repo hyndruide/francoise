@@ -406,7 +406,7 @@ class TestAnthropicProvider(unittest.TestCase):
                          ["web_search_20260209", "web_fetch_20260209", "code_execution_20260521"])
         self.assertIn("code_execution", body["system"])
         self.assertNotIn("container", body)  # no sandbox yet in a new conversation
-        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][3:]))
+        self.assertTrue(all("eager_input_streaming" not in t for t in body["tools"][5:]))
         self.assertNotIn("thinking", body)  # adaptive by default on current models
         self.assertNotIn("temperature", body)
         self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
@@ -443,7 +443,7 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertNotIn("fallbacks", req["body"])
         self.assertNotIn("output_config", req["body"])  # unknown effort is not forwarded
         self.assertNotIn("server-side-fallback", req["headers"].get("anthropic-beta", ""))
-        self.assertEqual([t.get("type") for t in req["body"]["tools"][3:]],
+        self.assertEqual([t.get("type") for t in req["body"]["tools"][5:]],
                          ["web_search_20250305", "web_fetch_20250910", "code_execution_20260521"])
 
     def test_tool_loop(self) -> None:
