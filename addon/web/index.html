@@ -238,6 +238,7 @@
         <button class="modal-tab" data-tab="tab-inventory">Données & Raccourcis HA</button>
         <button class="modal-tab" data-tab="tab-mcp">Outils MCP Home Assistant</button>
         <button class="modal-tab" data-tab="tab-model">Fournisseur IA & Modèle</button>
+        <button class="modal-tab" data-tab="tab-notes">Notes</button>
         <button class="modal-tab" data-tab="tab-about">À propos</button>
       </div>
 
@@ -546,6 +547,25 @@
             <label class="form-label">Pré-prompt / Consignes injectées</label>
             <textarea id="input-pre-prompt" class="form-textarea" rows="4" placeholder="Aucune consigne par défaut (réponses neutres et factuelles). Saisissez vos règles ou sélectionnez une personnalité ci-dessus..."></textarea>
             <span class="form-help">Ces consignes système sont transmises à chaque requête. La modification manuelle bascule automatiquement en mode personnalisé.</span>
+          </div>
+        </div>
+
+        <!-- Tab: House notes (persistent memory) -->
+        <div id="tab-notes" class="tab-pane">
+          <div class="form-group">
+            <label class="form-label" for="input-notes">Notes de la maison</label>
+            <span class="form-help">
+              Ce que Françoise a retenu au fil des conversations (comportement réel des appareils, capteurs peu fiables,
+              consommations de référence, réglages choisis). Ces notes lui sont relues à chaque message : corrigez ou
+              supprimez ce qui est faux. Une section par sujet (<code>## PAC</code>), une note par ligne (<code>- ...</code>).
+            </span>
+            <textarea id="input-notes" class="form-textarea notes-textarea" rows="16" spellcheck="false"
+              placeholder="Aucune note pour l'instant. Demandez par exemple à Françoise : « enregistre dans tes notes ce qu'on a appris sur la PAC »."></textarea>
+            <div class="notes-footer">
+              <span id="notes-counter" class="form-help">0 / 6000 caractères</span>
+              <span id="notes-feedback" class="form-help" role="status"></span>
+              <button id="btn-save-notes" class="btn-secondary" type="button">Enregistrer les notes</button>
+            </div>
           </div>
         </div>
 

@@ -148,6 +148,23 @@ def update_notes(arguments: Dict[str, Any]) -> Dict[str, Any]:
     return {"success": True, "chars": len(new), "max_chars": MAX_NOTES_CHARS}
 
 
+def save_notes(text: str) -> Dict[str, Any]:
+    """Replace the whole notes file (edited by hand in the settings panel)."""
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if len(text) > MAX_NOTES_CHARS:
+        return {"error": f"Notes trop longues ({len(text)}/{MAX_NOTES_CHARS} caractères)."}
+    with _lock:
+        try:
+            if text:
+                _write(text)
+            else:
+                notes_path().unlink(missing_ok=True)
+        except OSError as err:
+            logger.error("Could not write %s: %s", notes_path(), err)
+            return {"error": f"Écriture impossible : {err}"}
+    return {"success": True, "notes": text, "chars": len(text), "max_chars": MAX_NOTES_CHARS}
+
+
 def get_notes_tool_definitions() -> List[Dict[str, Any]]:
     return [NOTES_TOOL_DEFINITION]
 

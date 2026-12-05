@@ -121,6 +121,32 @@ test('settings: personality preview, save and persistence', async ({ page }) => 
   await expect(page.locator('#select-personality')).toHaveValue('marvin');
 });
 
+test('notes tab edits the house notes', async ({ page }) => {
+  await page.locator('#btn-open-settings').click();
+  await page.locator('.modal-tab[data-tab="tab-notes"]').click();
+  const input = page.locator('#input-notes');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('#btn-save-notes')).toBeDisabled();
+
+  await input.fill('## PAC\n- Priorité ECS : chauffage en pause.');
+  await expect(page.locator('#notes-counter')).toHaveText('43 / 6000 caractères');
+  await page.locator('#btn-save-notes').click();
+  await expect(page.locator('#notes-feedback')).toHaveText('Notes enregistrées.');
+  await expect(page.locator('#btn-save-notes')).toBeDisabled();
+
+  await page.reload();
+  await page.locator('#btn-open-settings').click();
+  await page.locator('.modal-tab[data-tab="tab-notes"]').click();
+  await expect(page.locator('#input-notes')).toHaveValue('## PAC\n- Priorité ECS : chauffage en pause.');
+
+  // The main save button also saves edited notes.
+  await page.locator('#input-notes').fill('');
+  await page.locator('#btn-save-settings').click();
+  await expect(page.locator('#settings-modal')).not.toHaveClass(/active/);
+  const notes = await page.evaluate(async () => (await fetch('api/notes')).json());
+  expect(notes.notes).toBe('');
+});
+
 test('inventory tab shows counts and filters entities', async ({ page }) => {
   await page.locator('#btn-open-inventory-drawer').click();
   await expect(page.locator('#tab-inventory')).toHaveClass(/active/);

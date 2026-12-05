@@ -4,6 +4,7 @@ Usage: python3 tests/e2e/fake_server.py [port]
 Nothing here needs agy, codex or Home Assistant.
 """
 
+import os
 import shutil
 import sys
 import tempfile
@@ -30,6 +31,7 @@ def reply_for(prompt: str) -> str:
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18300
     data_dir = Path(tempfile.mkdtemp(prefix="chassitant-e2e-"))
+    os.environ["CHASSITANT_NOTES_PATH"] = str(data_dir / "HA_NOTES.md")
     with mock.patch.object(AuthManager, "_read_addon_options", return_value={}):
         auth = AuthManager(config_dir=data_dir)
     # Keep /api/settings deterministic regardless of the host's /data/options.json.

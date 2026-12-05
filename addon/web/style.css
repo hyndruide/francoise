@@ -2209,3 +2209,36 @@ details.reasoning-details[open] summary {
   border-left: 2px solid var(--accent-color, #a78bfa);
 }
 
+
+/* Settings tab "Notes" */
+.notes-textarea {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  min-height: 260px;
+}
+
+.notes-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.notes-footer .btn-secondary {
+  margin-left: auto;
+}
+
+.notes-footer .btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.notes-over,
+.notes-error {
+  color: var(--color-danger);
+}
+
+.notes-ok {
+  color: var(--color-success);
+}
