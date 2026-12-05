@@ -249,7 +249,8 @@ class TestOpenAICompatibleProvider(unittest.TestCase):
             events = self.run_stream()
         search.assert_called_once_with("prix fioul")
         names = [t["function"]["name"] for t in self.backend.requests[0]["body"]["tools"]]
-        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch"])
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+                                 "web_search", "web_fetch"])
         self.assertEqual(events[-1]["response"], "Environ 1,10 €/L.")
 
     def test_live_model_list_for_gemini(self) -> None:
@@ -398,9 +399,10 @@ class TestAnthropicProvider(unittest.TestCase):
         self.assertEqual(body["cache_control"], {"type": "ephemeral"})
         self.assertTrue(body["system"].startswith("Sois bref."))
         self.assertEqual([t["name"] for t in body["tools"]],
-                         ["ha_get_state", "ha_call_service", "ha_search", "web_search", "web_fetch", "code_execution"])
-        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:3]))
-        self.assertEqual([t["type"] for t in body["tools"][3:]],
+                         ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+                          "web_search", "web_fetch", "code_execution"])
+        self.assertTrue(all(t["eager_input_streaming"] for t in body["tools"][:5]))
+        self.assertEqual([t["type"] for t in body["tools"][5:]],
                          ["web_search_20260209", "web_fetch_20260209", "code_execution_20260521"])
         self.assertIn("code_execution", body["system"])
         self.assertNotIn("container", body)  # no sandbox yet in a new conversation
@@ -1083,7 +1085,8 @@ class TestHaMcpTools(unittest.TestCase):
         from bridge.providers.common import build_system_prompt
         from bridge.providers.ha_tools import get_tool_definitions
         names = [d["function"]["name"] for d in get_tool_definitions()]
-        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_config_set_script"])
+        self.assertEqual(names, ["ha_get_state", "ha_call_service", "ha_search", "ha_get_history", "ha_get_statistics",
+                                 "ha_config_set_script"])
         with mock.patch("bridge.providers.common.get_ha_context_snippet", return_value=""):
             self.assertIn("ha_config_set_automation", build_system_prompt(None))
 
@@ -1131,6 +1134,152 @@ class TestHaMcpTools(unittest.TestCase):
             self.assertEqual(self.m.get_config_tool_definitions(), [])
             self.assertNotIn("ha_config_set_automation", build_system_prompt(None))
             self.assertIn("error", self.m.execute_config_tool("ha_config_set_script", {}))
+
+
+class FakeHAWebSocket:
+    """Tiny Home Assistant WebSocket server: auth, then canned results per command type."""
+
+    def __init__(self, results: Dict[str, Any], token: str = "t") -> None:
+        import socket
+        self.results, self.token, self.commands = results, token, []
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    @staticmethod
+    def _send(conn: Any, msg: Dict[str, Any]) -> None:
+        import struct
+        data = json.dumps(msg).encode()
+        n = len(data)
+        head = bytes([0x81, n]) if n < 126 else (bytes([0x81, 126]) + struct.pack("!H", n) if n < 65536
+                                                 else bytes([0x81, 127]) + struct.pack("!Q", n))
+        conn.sendall(head + data)
+
+    @staticmethod
+    def _recv(f: Any) -> Optional[Dict[str, Any]]:
+        import struct
+        b1, b2 = f.read(2)
+        n = b2 & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", f.read(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", f.read(8))[0]
+        mask = f.read(4)
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(f.read(n)))
+        return None if b1 & 0x0F == 0x8 else json.loads(payload)
+
+    def _serve(self) -> None:
+        conn, _ = self.server.accept()
+        self.server.close()
+        f = conn.makefile("rb")
+        while f.readline() not in (b"\r\n", b""):
+            pass
+        conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        self._send(conn, {"type": "auth_required"})
+        auth = self._recv(f)
+        if auth.get("access_token") != self.token:
+            self._send(conn, {"type": "auth_invalid", "message": "bad token"})
+            return conn.close()
+        self._send(conn, {"type": "auth_ok"})
+        while True:
+            msg = self._recv(f)
+            if msg is None:
+                break
+            self.commands.append(msg)
+            self._send(conn, {"type": "event", "id": 99})  # unrelated message to skip
+            self._send(conn, {"id": msg["id"], "type": "result", "success": True, "result": self.results[msg["type"]]})
+        conn.close()
+
+
+class TestHistoryTools(unittest.TestCase):
+    def setUp(self) -> None:
+        from zoneinfo import ZoneInfo
+        from bridge.providers import ha_history_tools
+        self.m = ha_history_tools
+        self.patch = mock.patch.object(ha_history_tools, "_home_tz", return_value=ZoneInfo("Europe/Paris"))
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_history_builds_the_rest_query_and_compacts(self) -> None:
+        series = [{"entity_id": "sensor.ecs", "state": "50.0", "last_changed": "2026-12-04T10:00:00+00:00",
+                   "attributes": {"unit_of_measurement": "°C", "friendly_name": "ECS"}}]
+        series += [{"state": str(40 + i % 20), "last_changed": f"2026-12-04T{10 + i // 60:02d}:{i % 60:02d}:00+00:00"}
+                   for i in range(1, 300)]
+        series.insert(5, {"state": "unavailable", "last_changed": "2026-12-04T10:04:30+00:00"})
+        seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def urlopen(req: Any, timeout: float = 0) -> Resp:
+            seen.append(req.full_url)
+            return Resp(json.dumps([series]).encode())
+
+        with mock.patch.object(self.m.urllib.request, "urlopen", side_effect=urlopen):
+            out = self.m.execute_history_tool("ha_get_history", {
+                "entity_ids": ["sensor.ecs", "sensor.absent"],
+                "start_time": "2026-12-04T00:00:00", "end_time": "2026-12-05T00:00:00", "hours": None,
+            }, "http://ha", "t")
+        url = seen[0]
+        self.assertTrue(url.startswith("http://ha/api/history/period/2026-12-04T00%3A00%3A00%2B01%3A00?"), url)
+        self.assertIn("filter_entity_id=sensor.ecs%2Csensor.absent", url)
+        self.assertIn("end_time=2026-12-05T00%3A00%3A00%2B01%3A00", url)
+        ecs = out["entities"][0]
+        self.assertEqual((ecs["unit"], ecs["name"], ecs["count"], ecs["non_numeric_states"]), ("°C", "ECS", 300, 1))
+        self.assertEqual(len(ecs["points"]), self.m.MAX_HISTORY_POINTS)
+        self.assertEqual(ecs["points"][0], ["2026-12-04T11:00:00+01:00", 50.0])
+        self.assertEqual(ecs["numeric"]["min"], 40.0)
+        self.assertEqual(out["missing"], ["sensor.absent"])
+
+    def test_history_refuses_long_periods_and_bad_input(self) -> None:
+        long = self.m.execute_history_tool("ha_get_history", {"entity_ids": ["sensor.x"], "hours": 24 * 60}, "http://ha", "t")
+        self.assertIn("ha_get_statistics", long["error"])
+        self.assertIn("error", self.m.execute_history_tool("ha_get_history", {"entity_ids": []}, "http://ha", "t"))
+        bad = self.m.execute_history_tool("ha_get_history", {"entity_ids": "sensor.x", "start_time": "hier"}, "http://ha", "t")
+        self.assertIn("Paramètre invalide", bad["error"])
+
+    def test_statistics_over_websocket(self) -> None:
+        day = 86400000
+        server = FakeHAWebSocket({
+            "recorder/statistics_during_period": {"sensor.pac_kwh": [
+                {"start": 1764889200000 + i * day, "end": 1764889200000 + (i + 1) * day, "change": 10.5 + i, "mean": None}
+                for i in range(3)
+            ]},
+            "recorder/get_statistics_metadata": [
+                {"statistic_id": "sensor.pac_kwh", "name": "PAC", "statistics_unit_of_measurement": "kWh"},
+            ],
+        })
+        with mock.patch.object(self.m, "_websocket_url", return_value=f"ws://127.0.0.1:{server.port}/core/websocket"):
+            out = self.m.execute_history_tool("ha_get_statistics", {
+                "statistic_ids": ["sensor.pac_kwh", "sensor.nope"], "period": "day",
+                "start_time": "2025-12-05", "end_time": "2025-12-08",
+            }, "http://supervisor/core", "t")
+        query, meta = server.commands
+        self.assertEqual((query["id"], meta["id"]), (1, 2))
+        self.assertEqual(query["start_time"], "2025-12-05T00:00:00+01:00")
+        self.assertEqual((query["period"], query["types"]), ("day", ["change", "mean", "min", "max"]))
+        pac, nope = out["statistics"]
+        self.assertEqual((pac["unit"], pac["name"], pac["total_change"]), ("kWh", "PAC", 34.5))
+        self.assertEqual(pac["rows"][0], {"start": "2025-12-05T00:00:00+01:00", "change": 10.5})
+        self.assertEqual(nope["rows"], [])
+        self.assertIn("state_class", nope["note"])
+
+    def test_statistics_rejects_unknown_period(self) -> None:
+        out = self.m.execute_history_tool("ha_get_statistics", {"statistic_ids": ["s"], "period": "year"}, "http://ha", "t")
+        self.assertIn("period", out["error"])
+
+    def test_tools_are_routed_and_validated(self) -> None:
+        from bridge.providers import ha_tools
+        from bridge.providers.anthropic_provider import _valid_tool_input
+        with mock.patch.object(ha_tools, "get_token", return_value="t"), \
+             mock.patch.object(ha_tools, "execute_history_tool", return_value={"ok": 1}) as run:
+            self.assertEqual(ha_tools.execute_ha_tool("ha_get_statistics", {"statistic_ids": ["s"]}), {"ok": 1})
+        run.assert_called_once()
+        self.assertTrue(_valid_tool_input("ha_get_history", {"entity_ids": ["sensor.x"]}))
+        self.assertFalse(_valid_tool_input("ha_get_statistics", {"statistic_ids": []}))
 
 
 if __name__ == "__main__":

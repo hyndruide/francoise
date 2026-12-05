@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from bridge.providers.base import BaseProvider
 from bridge.providers.common import CODE_EXECUTION_HINT, build_system_prompt, claude_user_content, history_to_messages
 from bridge.providers.ha_mcp_tools import is_config_tool
+from bridge.providers.ha_history_tools import is_history_tool, valid_history_input
 from bridge.providers.ha_tools import execute_ha_tool, get_tool_definitions
 
 logger = logging.getLogger("chassitant.providers.anthropic")
@@ -152,6 +153,8 @@ def _valid_tool_input(name: str, args: Any) -> bool:
         )
     if name == "ha_search":
         return all(isinstance(args.get(k, ""), str) for k in ("domain", "query"))
+    if is_history_tool(name):
+        return valid_history_input(name, args)
     if is_config_tool(name):
         return True  # validated by ha-mcp itself, errors come back as tool results
     return False

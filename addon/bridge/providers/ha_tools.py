@@ -15,6 +15,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.ha_history_tools import HISTORY_TOOL_DEFINITIONS, execute_history_tool, is_history_tool
 from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, is_config_tool
 from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
 
@@ -173,8 +174,8 @@ HA_TOOL_DEFINITIONS = [
 
 
 def get_tool_definitions() -> List[Dict[str, Any]]:
-    """Home Assistant tools: read/control ones + ha-mcp configuration tools when available."""
-    return HA_TOOL_DEFINITIONS + get_config_tool_definitions(wait=TURN_WAIT)
+    """Home Assistant tools: read/control ones, history/statistics + ha-mcp configuration tools when available."""
+    return HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_config_tool_definitions(wait=TURN_WAIT)
 
 
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -188,6 +189,8 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
 
     if not token:
         return {"error": "Jeton Home Assistant non disponible (SUPERVISOR_TOKEN requis)."}
+    if is_history_tool(tool_name):
+        return execute_history_tool(tool_name, arguments, base_url, token)
 
     headers = {
         "Authorization": f"Bearer {token}",
