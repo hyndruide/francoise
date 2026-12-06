@@ -19,6 +19,7 @@ import os
 import socket
 import ssl
 import struct
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -374,30 +375,74 @@ class _WebSocket:
             pass
 
 
+class HASession:
+    """An authenticated Home Assistant WebSocket session: commands, and events of subscriptions."""
+
+    def __init__(self, base_url: str, token: str, timeout: float = WS_TIMEOUT) -> None:
+        self.ws = _WebSocket(_websocket_url(base_url), timeout)
+        self._next_id = 0
+        self._events: Dict[int, List[Dict[str, Any]]] = {}
+        try:
+            if self.ws.recv_json().get("type") != "auth_required":
+                raise ConnectionError("WebSocket : réponse inattendue de Home Assistant")
+            self.ws.send_json({"type": "auth", "access_token": token})
+            auth = self.ws.recv_json()
+            if auth.get("type") != "auth_ok":
+                raise PermissionError(auth.get("message") or "WebSocket : authentification refusée")
+        except BaseException:
+            self.ws.close()
+            raise
+
+    def __enter__(self) -> "HASession":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def _stash(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "event" and isinstance(msg.get("id"), int):
+            self._events.setdefault(msg["id"], []).append(msg.get("event"))
+
+    def command(self, command: Dict[str, Any]) -> Any:
+        """Send one command and return its result (raises on failure). Returns its id in ``last_id``."""
+        self._next_id += 1
+        cmd_id = self.last_id = self._next_id
+        self.ws.send_json({"id": cmd_id, **command})
+        while True:
+            msg = self.ws.recv_json()
+            if msg.get("id") == cmd_id and msg.get("type") == "result":
+                break
+            self._stash(msg)
+        if not msg.get("success"):
+            err = msg.get("error") or {}
+            raise RuntimeError(f"{command['type']} : {err.get('message') or err}")
+        return msg.get("result")
+
+    def next_event(self, sub_id: int, timeout: float) -> Optional[Dict[str, Any]]:
+        """Next event of the subscription ``sub_id``, or None after ``timeout`` seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            queued = self._events.get(sub_id)
+            if queued:
+                return queued.pop(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self.ws.sock.settimeout(remaining)
+            try:
+                msg = self.ws.recv_json()
+            except socket.timeout:
+                return None
+            self._stash(msg)
+
+    def close(self) -> None:
+        self.ws.close()
+
+
 def ws_commands(base_url: str, token: str, commands: List[Dict[str, Any]]) -> List[Any]:
     """Authenticate on the HA WebSocket API, run the commands in order, return their results."""
-    ws = _WebSocket(_websocket_url(base_url))
-    try:
-        if ws.recv_json().get("type") != "auth_required":
-            raise ConnectionError("WebSocket : réponse inattendue de Home Assistant")
-        ws.send_json({"type": "auth", "access_token": token})
-        auth = ws.recv_json()
-        if auth.get("type") != "auth_ok":
-            raise PermissionError(auth.get("message") or "WebSocket : authentification refusée")
-        results = []
-        for i, command in enumerate(commands, start=1):
-            ws.send_json({"id": i, **command})
-            while True:
-                msg = ws.recv_json()
-                if msg.get("id") == i and msg.get("type") == "result":
-                    break
-            if not msg.get("success"):
-                err = msg.get("error") or {}
-                raise RuntimeError(f"{command['type']} : {err.get('message') or err}")
-            results.append(msg.get("result"))
-        return results
-    finally:
-        ws.close()
+    with HASession(base_url, token) as session:
+        return [session.command(command) for command in commands]
 
 
 # --------------------------------------------------------------------------- #

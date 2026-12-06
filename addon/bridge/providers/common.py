@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Optional
 
 from bridge.attachments import HISTORY_IMAGE_NOTE, human_size, read_base64
+from bridge.providers.ha_admin_tools import ADMIN_TOOLS_HINT
 from bridge.providers.ha_mcp_tools import TURN_WAIT, get_config_tool_definitions, get_mode
 from bridge.providers.ha_tools import get_ha_context_snippet
 from bridge.providers.docs_tools import get_docs_snippet
@@ -63,6 +64,11 @@ CONFIG_TOOLS_HINT = (
 ECO_DELETE_HINT = (
     "Supprimer un élément n'est pas possible avec tes outils actuels : indique à l'utilisateur de le faire dans "
     "l'interface, ou d'activer le mode Complet (Paramètres → Profil d'outils MCP)."
+)
+ECO_ADMIN_HINT = (
+    "Configurer une intégration (options « Configurer »), renommer ou masquer une entité ou un appareil, lire le "
+    "journal d'erreurs ou Zigbee2MQTT demande le mode Complet (Paramètres → Profil d'outils MCP) : propose-le à "
+    "l'utilisateur quand il le faut."
 )
 FULL_DELETE_HINT = (
     "Tu peux aussi supprimer des automatisations, scripts, entrées et tableaux de bord : demande TOUJOURS "
@@ -135,6 +141,10 @@ def build_system_prompt(pre_prompt: Optional[str], tool_names: Optional[List[str
     parts.append(TOOLS_HINT)
     if get_config_tool_definitions(wait=TURN_WAIT):
         parts.append(CONFIG_TOOLS_HINT + " " + (FULL_DELETE_HINT if get_mode() == "full" else ECO_DELETE_HINT))
+    if get_mode() == "full":
+        parts.append(ADMIN_TOOLS_HINT)
+    else:
+        parts.append(ECO_ADMIN_HINT)
     parts.append(VISUALS_HINT)
     honesty = HONESTY_HINT
     if tool_names:
