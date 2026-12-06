@@ -15,9 +15,10 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.providers.ha_admin_tools import ADMIN_TOOL_DEFINITIONS, execute_admin_tool, is_admin_tool
 from bridge.providers.docs_tools import DOCS_TOOL_DEFINITIONS, execute_docs_tool, is_docs_tool
 from bridge.providers.ha_history_tools import HISTORY_TOOL_DEFINITIONS, execute_history_tool, is_history_tool
-from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, is_config_tool
+from bridge.providers.ha_mcp_tools import TURN_WAIT, execute_config_tool, get_config_tool_definitions, get_mode, is_config_tool
 from bridge.providers.notes_tools import NOTES_TOOL_NAME, get_notes_tool_definitions, update_notes
 from bridge.providers.web_tools import WEB_TOOL_NAMES, execute_web_tool
 
@@ -195,9 +196,11 @@ HA_TOOL_DEFINITIONS = [
 
 
 def get_tool_definitions() -> List[Dict[str, Any]]:
-    """Home Assistant tools: read/control ones, history/statistics + ha-mcp configuration tools when available."""
+    """Home Assistant tools: read/control ones, history/statistics + ha-mcp configuration tools when available,
+    and the administration tools (integrations, registries, logs, Zigbee2MQTT) in the full profile."""
+    admin = ADMIN_TOOL_DEFINITIONS if get_mode() == "full" else []
     return (HA_TOOL_DEFINITIONS + HISTORY_TOOL_DEFINITIONS + get_notes_tool_definitions() + DOCS_TOOL_DEFINITIONS
-            + get_config_tool_definitions(wait=TURN_WAIT))
+            + get_config_tool_definitions(wait=TURN_WAIT) + admin)
 
 
 def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -217,6 +220,8 @@ def execute_ha_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         return {"error": "Jeton Home Assistant non disponible (SUPERVISOR_TOKEN requis)."}
     if is_history_tool(tool_name):
         return execute_history_tool(tool_name, arguments, base_url, token)
+    if is_admin_tool(tool_name):
+        return execute_admin_tool(tool_name, arguments, base_url, token)
 
     headers = {
         "Authorization": f"Bearer {token}",

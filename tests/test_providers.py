@@ -1145,9 +1145,11 @@ class TestHaMcpTools(unittest.TestCase):
 class FakeHAWebSocket:
     """Tiny Home Assistant WebSocket server: auth, then canned results per command type."""
 
-    def __init__(self, results: Dict[str, Any], token: str = "t") -> None:
+    def __init__(self, results: Dict[str, Any], token: str = "t",
+                 events: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> None:
         import socket
         self.results, self.token, self.commands = results, token, []
+        self.events = events or {}  # command type -> events sent after its result
         self.server = socket.socket()
         self.server.bind(("127.0.0.1", 0))
         self.server.listen(1)
@@ -1196,6 +1198,8 @@ class FakeHAWebSocket:
             self.commands.append(msg)
             self._send(conn, {"type": "event", "id": 99})  # unrelated message to skip
             self._send(conn, {"id": msg["id"], "type": "result", "success": True, "result": self.results[msg["type"]]})
+            for event in self.events.get(msg["type"], []):
+                self._send(conn, {"id": msg["id"], "type": "event", "event": event})
         conn.close()
 
 
@@ -1471,6 +1475,328 @@ class TestServiceResult(unittest.TestCase):
         self.assertIn("ha_get_state", out["note"])
         resp = service_result({"changed_states": [], "service_response": {"x": 1}})
         self.assertEqual(resp["service_response"], {"x": 1})
+
+
+VT = "versatile_thermostat"
+VT_SCHEMA = [
+    {"name": "auto_regulation_mode", "required": True, "default": "auto_regulation_none",
+     "selector": {"select": {"options": ["auto_regulation_none", "auto_regulation_valve"],
+                             "translation_key": "auto_regulation_mode", "mode": "dropdown"}}},
+    {"name": "opening_degree_entity_ids", "optional": True, "description": {"suggested_value": ["number.trv_open"]},
+     "selector": {"entity": {"filter": [{"domain": ["number"]}], "multiple": True}}},
+    {"name": "min_opening_degrees", "optional": True, "description": {"suggested_value": "10"}, "selector": {"text": {}}},
+    {"name": "tpi_coef_int", "required": True, "default": 0.6,
+     "selector": {"number": {"min": 0, "max": 1, "step": 0.01, "mode": "box"}}},
+    {"name": "use_advanced", "optional": True, "default": False, "selector": {"boolean": {}}},
+    {"name": "advanced", "type": "expandable", "required": True, "expanded": False, "schema": [
+        {"name": "auto_fan", "optional": True, "description": {"suggested_value": "none"},
+         "selector": {"select": {"options": [{"value": "none", "label": "Aucun"}, {"value": "high", "label": "Fort"}]}}},
+    ]},
+]
+VT_TRANSLATIONS = {
+    f"component.{VT}.options.step.menu.menu_options.valve_regulation": "Régulation par vanne",
+    f"component.{VT}.options.step.valve_regulation.title": "Régulation par vanne",
+    f"component.{VT}.options.step.valve_regulation.data.auto_regulation_mode": "Mode d'auto-régulation",
+    f"component.{VT}.options.step.valve_regulation.data_description.opening_degree_entity_ids": "Entités d'ouverture",
+    f"component.{VT}.options.step.valve_regulation.sections.advanced.name": "Avancé",
+    f"component.{VT}.selector.auto_regulation_mode.options.auto_regulation_valve": "Contrôle direct de la vanne",
+    f"component.{VT}.options.error.valve_required": "Choisis au moins une vanne",
+}
+
+
+class TestAdminTools(unittest.TestCase):
+    """Integrations (options flow), registries, services, logs and Zigbee2MQTT, against fakes."""
+
+    def setUp(self) -> None:
+        from bridge.providers import ha_admin_tools, ha_mcp_tools
+        self.m = ha_admin_tools
+        self.http_calls: List[Tuple[str, str, Any]] = []
+        self.http_answers: Dict[Tuple[str, str], Any] = {("GET", "/api/config"): {"language": "fr"}}
+        self.ws_calls: List[Dict[str, Any]] = []
+        self.ws_answers: Dict[str, Any] = {
+            "frontend/get_translations": {"resources": VT_TRANSLATIONS},
+            "config_entries/get_single": {"config_entry": {"entry_id": "vt1", "domain": VT, "title": "Salon",
+                                                           "supports_options": True, "state": "loaded"}},
+        }
+
+        def http(ctx: Any, method: str, path: str, body: Any = None, raw: bool = False, url: Optional[str] = None) -> Any:
+            self.http_calls.append((method, url or path, body))
+            answer = self.http_answers[(method, url or path)]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer.pop(0) if isinstance(answer, list) and method == "POST" else answer
+
+        def ws(base_url: str, token: str, commands: List[Dict[str, Any]]) -> List[Any]:
+            self.ws_calls.extend(commands)
+            return [self.ws_answers[c["type"]] for c in commands]
+
+        for p in (mock.patch.object(ha_admin_tools._Ctx, "http", http),
+                  mock.patch.object(ha_admin_tools.hist, "ws_commands", side_effect=ws),
+                  mock.patch.object(ha_admin_tools, "_flows", {}),
+                  mock.patch.object(ha_admin_tools, "_lang_cache", {}),
+                  mock.patch.object(ha_admin_tools, "_tr_cache", {}),
+                  mock.patch.object(ha_mcp_tools, "_mode", "full")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.m.execute_admin_tool(name, args, "http://ha", "t")
+
+    def test_secrets_are_masked_recursively(self) -> None:
+        masked = self.m.mask_secrets({"username": "a@b.c", "password": "x", "nested": [{"api_key": "k", "n": 1}],
+                                      "access_token": "", "network_key": [1, 2], "refresh_token": "r"})
+        self.assertEqual(masked, {"username": "a@b.c", "password": "***", "nested": [{"api_key": "***", "n": 1}],
+                                  "access_token": "", "network_key": "***", "refresh_token": "***"})
+
+    def test_multi_step_options_flow_with_selectors(self) -> None:
+        path = "/api/config/config_entries/options/flow"
+        self.http_answers[("POST", path)] = [{"type": "menu", "flow_id": "f1", "handler": "vt1", "step_id": "menu",
+                                              "menu_options": ["main", "valve_regulation", "finalize"]}]
+        self.http_answers[("POST", f"{path}/f1")] = [
+            {"type": "form", "flow_id": "f1", "handler": "vt1", "step_id": "valve_regulation",
+             "data_schema": VT_SCHEMA, "errors": {}, "last_step": False},
+            {"type": "form", "flow_id": "f1", "handler": "vt1", "step_id": "valve_regulation",
+             "data_schema": VT_SCHEMA, "errors": {"base": "valve_required"}},
+            {"type": "menu", "flow_id": "f1", "handler": "vt1", "step_id": "menu",
+             "menu_options": ["main", "valve_regulation", "finalize"]},
+            {"type": "create_entry", "flow_id": "f1", "handler": "vt1", "title": ""},
+        ]
+        menu = self.run_tool("ha_config_options_flow", {"entry_id": "vt1"})
+        self.assertEqual(self.http_calls[0], ("POST", path, {"handler": "vt1", "show_advanced_options": True}))
+        self.assertEqual(menu["type"], "menu")
+        self.assertIn({"id": "valve_regulation", "label": "Régulation par vanne"}, menu["menu_options"])
+
+        form = self.run_tool("ha_config_options_flow", {"flow_id": "f1", "next_step_id": "valve_regulation"})
+        self.assertEqual(self.http_calls[-1][2], {"next_step_id": "valve_regulation"})
+        self.assertEqual(form["title"], "Régulation par vanne")
+        fields = {f.get("name") or f.get("section"): f for f in form["fields"]}
+        mode = fields["auto_regulation_mode"]
+        self.assertEqual((mode["label"], mode["type"], mode["required"], mode["current"]),
+                         ("Mode d'auto-régulation", "select", True, "auto_regulation_none"))
+        self.assertIn({"value": "auto_regulation_valve", "label": "Contrôle direct de la vanne"}, mode["options"])
+        self.assertEqual(fields["opening_degree_entity_ids"], {
+            "name": "opening_degree_entity_ids", "help": "Entités d'ouverture", "type": "entity", "filter": ["number"],
+            "multiple": True, "current": ["number.trv_open"]})
+        self.assertEqual({k: fields["tpi_coef_int"][k] for k in ("min", "max", "step", "current")},
+                         {"min": 0, "max": 1, "step": 0.01, "current": 0.6})
+        self.assertIs(fields["use_advanced"]["current"], False)
+        self.assertEqual(fields["advanced"]["label"], "Avancé")
+        self.assertEqual(fields["advanced"]["fields"][0]["options"], [{"value": "none", "label": "Aucun"},
+                                                                    {"value": "high", "label": "Fort"}])
+
+        # Only the change is given: the other fields keep their current value, null clears one.
+        retry = self.run_tool("ha_config_options_flow", {"flow_id": "f1", "user_input": {
+            "auto_regulation_mode": "auto_regulation_valve", "min_opening_degrees": None}})
+        self.assertEqual(self.http_calls[-1][2], {
+            "auto_regulation_mode": "auto_regulation_valve", "opening_degree_entity_ids": ["number.trv_open"],
+            "tpi_coef_int": 0.6, "use_advanced": False, "advanced": {"auto_fan": "none"}})
+        self.assertEqual(retry["errors"], {"base": "Choisis au moins une vanne"})
+
+        self.run_tool("ha_config_options_flow", {"flow_id": "f1", "user_input": {"auto_regulation_mode": "auto_regulation_valve"}})
+        done = self.run_tool("ha_config_options_flow", {"flow_id": "f1", "next_step_id": "finalize"})
+        self.assertEqual(done["type"], "create_entry")
+        self.assertIn("ha_config_reload_entry", done["next"])
+        self.assertEqual(self.m._flows, {})
+
+    def test_flow_guards_abort_and_restart(self) -> None:
+        path = "/api/config/config_entries/options/flow"
+        self.http_answers[("GET", f"{path}/f9")] = {"type": "form", "flow_id": "f9", "handler": "vt1",
+                                                     "step_id": "valve_regulation", "data_schema": VT_SCHEMA}
+        self.http_answers[("DELETE", f"{path}/f9")] = None
+        shown = self.run_tool("ha_config_options_flow", {"flow_id": "f9"})  # unknown here: read from HA
+        self.assertEqual((shown["step_id"], shown["fields"][0]["label"]), ("valve_regulation", "Mode d'auto-régulation"))
+        self.assertIn("next_step_id", self.run_tool("ha_config_options_flow", {"flow_id": "f9", "next_step_id": "x"})["error"])
+        aborted = self.run_tool("ha_config_options_flow", {"flow_id": "f9", "abort": True})
+        self.assertEqual(aborted["type"], "aborted")
+        self.assertEqual(self.http_calls[-1][:2], ("DELETE", f"{path}/f9"))
+        self.assertIn("entry_id", self.run_tool("ha_config_options_flow", {})["error"])
+        self.ws_answers["config_entries/get_single"] = {"config_entry": {"domain": "sun", "supports_options": False}}
+        self.assertIn("pas d'options", self.run_tool("ha_config_options_flow", {"entry_id": "s"})["error"])
+
+    def test_get_entry_reads_storage_without_secrets_and_lists_entries(self) -> None:
+        tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(tmp, ".storage"))
+        with open(os.path.join(tmp, ".storage", "core.config_entries"), "w", encoding="utf-8") as f:
+            json.dump({"data": {"entries": [{"entry_id": "vt1", "domain": VT,
+                                             "data": {"name": "Salon", "password": "p"},
+                                             "options": {"tpi_coef_int": 0.6}}]}}, f)
+        with mock.patch.dict(os.environ, {"CHASSITANT_HA_CONFIG_DIR": tmp}):
+            entry = self.run_tool("ha_config_get_entry", {"entry_id": "vt1"})
+        self.assertEqual((entry["domain"], entry["data"], entry["options"]),
+                         (VT, {"name": "Salon", "password": "***"}, {"tpi_coef_int": 0.6}))
+        shutil.rmtree(tmp)
+        self.ws_answers["config_entries/get"] = [
+            {"entry_id": "vt1", "domain": VT, "title": "Salon", "state": "loaded", "supports_options": True},
+            {"entry_id": "o1", "domain": "overkiz", "title": "Cozytouch", "state": "setup_retry", "reason": "timeout"},
+        ]
+        listed = self.run_tool("ha_config_list_entries", {"query": "cozytouch"})
+        self.assertEqual(listed["entries"], [{"entry_id": "o1", "domain": "overkiz", "title": "Cozytouch",
+                                              "state": "setup_retry", "reason": "timeout"}])
+        self.run_tool("ha_config_list_entries", {"domain": "Overkiz"})
+        self.assertEqual(self.ws_calls[-1], {"type": "config_entries/get", "domain": "overkiz"})
+        self.http_answers[("POST", "/api/config/config_entries/entry/o1/reload")] = {"require_restart": False}
+        self.assertEqual(self.run_tool("ha_config_reload_entry", {"entry_id": "o1"}), {"success": True})
+
+    def test_registries(self) -> None:
+        self.ws_answers.update({
+            "config/entity_registry/list": [
+                {"entity_id": "climate.radiateur_1", "name": None, "original_name": "Radiateur", "platform": "overkiz",
+                 "device_id": "d1", "area_id": None, "disabled_by": None, "hidden_by": None},
+                {"entity_id": "sensor.radiateur_1_conso", "original_name": "Conso", "platform": "overkiz",
+                 "device_id": "d1", "area_id": "bureau"},
+                {"entity_id": "climate.vt_salon", "platform": VT, "device_id": None, "area_id": "salon"},
+            ],
+            "config/device_registry/list": [{"id": "d1", "name": "Radiateur 1", "area_id": "salon",
+                                             "manufacturer": "Atlantic", "config_entries": ["o1"]}],
+            "config_entries/get": [{"entry_id": "o1", "domain": "overkiz"}],
+            "config/entity_registry/update": {"entity_entry": {"entity_id": "climate.chambre", "name": "Chambre",
+                                                               "hidden_by": "user"}},
+        })
+        salon = self.run_tool("ha_registry_list_entities", {"area_id": "salon"})
+        self.assertEqual([e["entity_id"] for e in salon["entities"]], ["climate.radiateur_1", "climate.vt_salon"])
+        self.assertEqual((salon["entities"][0]["device"], salon["entities"][0]["area_from_device"]), ("Radiateur 1", True))
+        self.assertEqual(self.run_tool("ha_registry_list_entities", {"integration": "overkiz", "domain": "sensor"})["count"], 1)
+
+        out = self.run_tool("ha_registry_update_entity", {"entity_id": "climate.radiateur_1", "name": "Chambre",
+                                                          "hidden": True, "area_id": "", "new_entity_id": "climate.chambre"})
+        self.assertEqual(self.ws_calls[-1], {"type": "config/entity_registry/update", "entity_id": "climate.radiateur_1",
+                                             "name": "Chambre", "area_id": None, "hidden_by": "user",
+                                             "new_entity_id": "climate.chambre"})
+        self.assertEqual(out["entity"]["entity_id"], "climate.chambre")
+        self.assertIn("error", self.run_tool("ha_registry_update_entity", {"entity_id": "climate.x"}))
+
+        devices = self.run_tool("ha_registry_list_devices", {"integration": "overkiz"})
+        self.assertEqual(devices["devices"][0]["integrations"], ["overkiz"])
+        self.assertEqual(devices["devices"][0]["entities"], 2)
+
+    def test_services_are_compacted(self) -> None:
+        self.http_answers[("GET", "/api/services")] = [
+            {"domain": VT, "services": {"set_presence": {
+                "name": "Présence", "description": "Force la présence",
+                "fields": {"presence": {"required": True, "example": "on",
+                                        "selector": {"select": {"options": ["on", "off"]}}}},
+                "target": {"entity": [{"domain": ["climate"]}]}}}},
+            {"domain": "light", "services": {"turn_on": {}, "turn_off": {}}},
+        ]
+        domains = self.run_tool("ha_list_services", {"query": "light"})
+        self.assertEqual(domains["domains"], [{"domain": "light", "services": ["turn_off", "turn_on"]}])
+        vt = self.run_tool("ha_list_services", {"domain": VT})["services"][0]
+        self.assertEqual(vt["service"], f"{VT}.set_presence")
+        self.assertEqual(vt["target"], {"entity_domains": ["climate"]})
+        self.assertEqual(vt["fields"]["presence"], {"required": True, "example": "on", "type": "select",
+                                                    "options": ["on", "off"]})
+
+    def test_error_log_structured_and_raw(self) -> None:
+        self.ws_answers["system_log/list"] = [
+            {"name": "custom_components.versatile_thermostat", "message": ["Valve not found"], "level": "ERROR",
+             "source": ["vt.py", 12], "timestamp": 1765000000, "count": 3, "first_occurred": 1764990000,
+             "exception": "Traceback..."},
+            {"name": "homeassistant.components.mqtt", "message": ["slow"], "level": "WARNING", "timestamp": 1765000100},
+        ]
+        log = self.run_tool("ha_get_error_log", {"filter": "versatile"})
+        self.assertEqual(log["count"], 1)
+        self.assertEqual((log["entries"][0]["count"], log["entries"][0]["source"]), (3, "vt.py:12"))
+        import urllib.error
+        self.http_answers[("GET", "/api/error_log")] = urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b""))
+        self.http_answers[("GET", "http://supervisor/core/logs")] = "\x1b[31m2026 ERROR overkiz boom\x1b[0m\nok line\n"
+        raw = self.m.execute_admin_tool("ha_get_error_log", {"raw": True, "filter": "overkiz"}, "http://supervisor/core", "t")
+        self.assertEqual(raw["log"], "2026 ERROR overkiz boom")
+
+    def test_zigbee2mqtt_over_the_ha_websocket(self) -> None:
+        devices = [{"type": "Coordinator", "friendly_name": "Coordinator"},
+                   {"friendly_name": "TRV Salon", "ieee_address": "0x01", "type": "EndDevice", "supported": True,
+                    "definition": {"model": "TS0601", "vendor": "Tuya", "exposes": [
+                        {"type": "climate", "features": [{"type": "numeric", "name": "current_heating_setpoint",
+                                                          "property": "current_heating_setpoint", "access": 7,
+                                                          "value_min": 5, "value_max": 30, "unit": "°C"}]}],
+                        "options": [{"type": "numeric", "name": "temperature_calibration",
+                                     "property": "temperature_calibration", "access": 2}]},
+                    "endpoints": {"1": {"configured_reportings": [{"cluster": "hvacThermostat",
+                                                                   "attribute": "localTemp",
+                                                                   "minimum_report_interval": 10}]}}}]
+        info = {"version": "2.1.0", "config": {"mqtt": {"password": "p", "server": "mqtt://core-mosquitto"},
+                                               "advanced": {"network_key": [1, 2]},
+                                               "devices": {"0x01": {"friendly_name": "TRV Salon",
+                                                                    "temperature_calibration": -1}}}}
+        retained = {"zigbee2mqtt/bridge/devices": devices, "zigbee2mqtt/bridge/info": info}
+
+        class Session:
+            def __init__(self) -> None:
+                self.subs: Dict[int, str] = {}
+                self.sent: List[Dict[str, Any]] = []
+                self.last_id = 0
+
+            def __enter__(self) -> "Session": return self
+            def __exit__(self, *a: Any) -> None: pass
+
+            def command(self, cmd: Dict[str, Any]) -> None:
+                self.last_id += 1
+                self.sent.append(cmd)
+                if cmd["type"] == "mqtt/subscribe":
+                    self.subs[self.last_id] = cmd["topic"]
+
+            def next_event(self, sub: int, timeout: float) -> Optional[Dict[str, Any]]:
+                topic = self.subs[sub]
+                if topic in retained:
+                    return {"topic": topic, "payload": json.dumps(retained.pop(topic))}
+                if topic.endswith("/response/device/options"):
+                    published = json.loads(self.sent[-1]["service_data"]["payload"])
+                    retained[topic] = None
+                    return {"payload": json.dumps({"status": "ok", "transaction": published["transaction"],
+                                                   "data": {"id": "TRV Salon", "to": {"temperature_calibration": 0}}})}
+                return None
+
+        session = Session()
+        with mock.patch.object(self.m._Ctx, "session", return_value=session):
+            device = self.run_tool("ha_z2m_get", {"what": "device", "device": "trv salon"})
+            self.assertEqual((device["model"], device["current_options"]), ("TS0601", {"temperature_calibration": -1}))
+            feature = device["exposes"][0]["features"][0]
+            self.assertEqual((feature["access"], feature["min"], feature["unit"]), ("rwg", 5, "°C"))
+            self.assertEqual(device["reporting"][0]["min_interval"], 10)
+            retained["zigbee2mqtt/bridge/info"] = info
+            got = self.run_tool("ha_z2m_get", {"what": "info"})
+            self.assertEqual((got["config"]["mqtt"]["password"], got["config"]["advanced"]["network_key"]), ("***", "***"))
+            self.assertNotIn("devices", got["config"])
+            res = self.run_tool("ha_z2m_request", {"command": "device/options", "payload": {
+                "id": "TRV Salon", "options": {"temperature_calibration": 0}}})
+            self.assertEqual(res["status"], "ok")
+            publish = session.sent[-1]
+            self.assertEqual((publish["domain"], publish["service"], publish["service_data"]["topic"]),
+                             ("mqtt", "publish", "zigbee2mqtt/bridge/request/device/options"))
+            missing = self.run_tool("ha_z2m_get", {"what": "devices"})
+            self.assertIn("Zigbee2MQTT", missing["error"])
+        for refused in ("device/remove", "restart", "config/serial", "options"):
+            self.assertIn("interface", self.run_tool("ha_z2m_request", {"command": refused})["error"])
+
+    def test_ha_session_receives_subscription_events(self) -> None:
+        from bridge.providers import ha_history_tools as hist
+        server = FakeHAWebSocket({"mqtt/subscribe": None}, events={"mqtt/subscribe": [{"topic": "z/bridge/info",
+                                                                                     "payload": "{}"}]})
+        with mock.patch.object(hist, "_websocket_url", return_value=f"ws://127.0.0.1:{server.port}/core/websocket"):
+            with hist.HASession("http://supervisor/core", "t") as session:
+                session.command({"type": "mqtt/subscribe", "topic": "z/bridge/info"})
+                self.assertEqual(session.next_event(session.last_id, 2)["topic"], "z/bridge/info")
+                self.assertIsNone(session.next_event(session.last_id, 0.2))
+
+    def test_profile_gating_routing_and_validation(self) -> None:
+        from bridge.providers import ha_mcp_tools, ha_tools
+        from bridge.providers.anthropic_provider import _valid_tool_input
+        from bridge.providers.common import build_system_prompt
+        names = [d["function"]["name"] for d in ha_tools.get_tool_definitions()]
+        self.assertIn("ha_config_options_flow", names)
+        self.assertIn("ha_config_options_flow", build_system_prompt(None))
+        with mock.patch.object(ha_tools, "get_token", return_value="t"), \
+                mock.patch.object(ha_tools, "execute_admin_tool", return_value={"ok": 1}) as run:
+            self.assertEqual(ha_tools.execute_ha_tool("ha_list_services", {}), {"ok": 1})
+        run.assert_called_once()
+        self.assertTrue(_valid_tool_input("ha_config_options_flow", {"flow_id": "f", "user_input": {"a": None}}))
+        self.assertFalse(_valid_tool_input("ha_config_options_flow", {"user_input": "x"}))
+        self.assertFalse(_valid_tool_input("ha_registry_update_entity", {"name": "x"}))
+        with mock.patch.object(ha_mcp_tools, "_mode", "eco"):
+            names = [d["function"]["name"] for d in ha_tools.get_tool_definitions()]
+            self.assertFalse(any(n.startswith(("ha_registry", "ha_z2m")) for n in names))
+            self.assertIn("mode Complet", self.run_tool("ha_list_services", {})["error"])
+            self.assertIn("mode Complet", build_system_prompt(None))
 
 
 if __name__ == "__main__":
