@@ -3,14 +3,16 @@
 A PDF read once (from the web or uploaded in the settings) is stored as text,
 page by page, under /data/docs, tied to a device. The assistant searches and
 reads it with docs_search / docs_read instead of answering from memory, and
-cites the page. Search is a plain keyword match (accents ignored): manuals are
-few and short, no index is needed.
+cites the page. Search ranks pages with BM25 over keyword matches (accents
+ignored, a word also matches longer ones: 'eco' finds 'economie'): rare words
+weigh more than common ones. Manuals are few and short, no index is needed.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -30,6 +32,9 @@ MAX_READ_CHARS = 12000
 MAX_RESULTS = 6
 EXCERPT_CHARS = 700
 MAX_PROMPT_DOCS = 30
+# BM25: term-frequency saturation and page-length normalisation.
+BM25_K1 = 1.2
+BM25_B = 0.75
 
 DOCS_TOOL_NAMES = ("docs_search", "docs_read", "docs_save")
 _lock = threading.Lock()
@@ -42,12 +47,15 @@ DOCS_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             "description": (
                 "Cherche dans la bibliothèque de documents de la maison (notices, fiches techniques enregistrées). "
                 "Renvoie les passages les plus pertinents avec le document et la page. À utiliser AVANT de répondre "
-                "sur le fonctionnement précis d'un appareil, plutôt que tes connaissances générales."
+                "sur le fonctionnement précis d'un appareil, plutôt que tes connaissances générales. "
+                "Les notices sont souvent en anglais ou dans la langue du fabricant : écris les mots-clés dans la "
+                "langue du document, et en cas de doute mets les deux langues dans la même requête "
+                "(ex. 'veille standby consommation power'). Les mots rares et précis pèsent le plus."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Mots-clés (ex. 'mode éco eau chaude', 'appoint électrique')."},
+                    "query": {"type": "string", "description": "Mots-clés dans la langue du document (ex. 'mode éco eau chaude', 'backup heater électrique appoint')."},
                     "device": {"type": "string", "description": "Optionnel : limiter aux documents de cet appareil."},
                 },
                 "required": ["query"],
@@ -212,12 +220,22 @@ def delete_document(doc_id: str) -> bool:
 
 # --------------------------------------------------------------------------- #
 def _excerpt(text: str, words: List[str]) -> str:
+    """Passage around the first word of ``words`` (most significant first) that the text contains."""
     folded = _fold(text)
-    positions = [folded.find(w) for w in words if folded.find(w) >= 0]
-    center = min(positions) if positions else 0
+    center = next((pos for pos in (folded.find(w) for w in words) if pos >= 0), 0)
     start = max(0, center - EXCERPT_CHARS // 3)
     snippet = re.sub(r"\s+", " ", text[start:start + EXCERPT_CHARS]).strip()
     return ("…" if start else "") + snippet + ("…" if start + EXCERPT_CHARS < len(text) else "")
+
+
+def _idf(pages: List[str], words: List[str]) -> Dict[str, float]:
+    """BM25 inverse document frequency of each word over the searched pages (always > 0)."""
+    n = len(pages)
+    out = {}
+    for w in words:
+        df = sum(1 for p in pages if w in p)
+        out[w] = math.log(1 + (n - df + 0.5) / (df + 0.5))
+    return out
 
 
 def search(query: str, device: str = "") -> Dict[str, Any]:
@@ -230,21 +248,29 @@ def search(query: str, device: str = "") -> Dict[str, Any]:
         docs = [d for d in docs if device_f in _fold(d.get("device", "")) or device_f in _fold(d.get("title", ""))]
     if not docs:
         return {"results": [], "note": "Aucun document enregistré" + (" pour cet appareil." if device_f else ".")}
-    scored: List[Tuple[Tuple[int, int], Dict[str, Any], int]] = []
-    for doc in docs:
-        for number, page in enumerate(doc.get("pages") or [], 1):
-            folded = _fold(page)
-            counts = [folded.count(w) for w in words]
-            distinct = sum(1 for c in counts if c)
-            if distinct:
-                scored.append(((distinct, sum(counts)), doc, number))
+    pages = [(doc, number, _fold(page)) for doc in docs for number, page in enumerate(doc.get("pages") or [], 1)]
+    idf = _idf([folded for _, _, folded in pages], words)
+    by_weight = sorted(words, key=lambda w: idf[w], reverse=True)  # excerpts centre on the rarest word
+    avg_len = sum(len(folded) for _, _, folded in pages) / max(1, len(pages)) or 1.0
+    scored: List[Tuple[float, int, Dict[str, Any], int]] = []
+    for doc, number, folded in pages:
+        score, distinct = 0.0, 0
+        norm = BM25_K1 * (1 - BM25_B + BM25_B * len(folded) / avg_len)
+        for w in words:
+            tf = folded.count(w)
+            if tf:
+                distinct += 1
+                score += idf[w] * tf * (BM25_K1 + 1) / (tf + norm)
+        if distinct:
+            scored.append((score, distinct, doc, number))
     scored.sort(key=lambda s: s[0], reverse=True)
     results = [{"doc_id": doc["id"], "title": doc.get("title"), "device": doc.get("device"), "page": number,
-                "matched_words": score[0], "excerpt": _excerpt(doc["pages"][number - 1], words)}
-               for score, doc, number in scored[:MAX_RESULTS]]
+                "matched_words": distinct, "excerpt": _excerpt(doc["pages"][number - 1], by_weight)}
+               for _, distinct, doc, number in scored[:MAX_RESULTS]]
     out: Dict[str, Any] = {"query_words": words, "results": results}
     if not results:
-        out["note"] = "Aucun passage trouvé : essaie d'autres mots (synonymes, termes de la notice)."
+        out["note"] = ("Aucun passage trouvé : essaie d'autres mots (synonymes, termes de la notice), "
+                       "et dans la langue du document (souvent l'anglais).")
     else:
         out["note"] = "Lis la page entière avec docs_read avant de conclure, et cite le document et la page."
     return out
