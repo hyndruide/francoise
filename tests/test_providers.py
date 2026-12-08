@@ -1429,6 +1429,25 @@ class TestDocsLibrary(unittest.TestCase):
         self.assertEqual(read["next_page"], 4)
         self.assertIn("error", self.m.read("../etc", 1))
 
+    def test_rare_words_outrank_common_ones(self) -> None:
+        # "mode" and "fonctionnement" are on most pages, "legionellose" on one: that page wins
+        # although it matches fewer words of the query (a plain match count would rank it last).
+        filler = "Le mode de fonctionnement est décrit ici. " * 3
+        text = "\n\n".join(f"--- Page {i} ---\n{filler}" for i in range(1, 6))
+        text += "\n\n--- Page 6 ---\nCycle anti-légionellose : chauffe à 60 °C une fois par semaine."
+        self.m.add_document(text, "Notice ECS", "u", "Ballon")
+        top = self.m.search("mode fonctionnement légionellose")["results"][0]
+        self.assertEqual(top["page"], 6)
+        self.assertIn("légionellose", top["excerpt"])
+
+    def test_bilingual_query_finds_an_english_datasheet(self) -> None:
+        self.m.add_document("--- Page 1 ---\nOverview.\n\n--- Page 2 ---\nStandby power consumption: 0.5 W.",
+                            "Datasheet", "u", "Prise")
+        top = self.m.search("consommation veille standby power")["results"][0]
+        self.assertEqual(top["page"], 2)
+        self.assertIn("langue du document", self.m.search("introuvable")["note"])
+        self.assertIn("langue du document", self.m.DOCS_TOOL_DEFINITIONS[0]["function"]["description"])
+
     def test_same_source_replaces_and_snippet_lists_docs(self) -> None:
         first = self.m.add_document("texte " * 1500, "Fiche", "https://x.example/a", "Volets")
         again = self.m.add_document("autre texte", "Fiche v2", "https://x.example/a", "Volets")
