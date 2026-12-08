@@ -190,7 +190,16 @@ class HaIndexer:
         return result
 
     def generate_markdown(self, categorized: Dict[str, Any]) -> str:
-        """Generate high-density, token-efficient HA_CONTEXT.md for Home Assistant AI agents."""
+        """Generate high-density, token-efficient HA_CONTEXT.md for Home Assistant AI agents.
+
+        Names and entity ids only, no states, values or timestamps: the file goes
+        into every system prompt, so it must not show stale values as current and
+        must stay byte-identical while the house does not change (prompt caching).
+        """
+        # Stable order (by name), whatever the entities' availability at indexing time.
+        def by_name(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return sorted(items, key=lambda x: (str(x.get("name", "")).lower(), x.get("entity_id", "")))
+
         lines = [
             "# INVENTAIRE HOME ASSISTANT & RACCOURCIS LOVELACE (HA_CONTEXT.md)",
             "",
@@ -199,64 +208,64 @@ class HaIndexer:
             "> **INTERDICTION FORMELLE d'utiliser `ha_search`** si l'équipement demandé figure dans les tableaux ci-dessous.",
             "> Utilisez DIRECTEMENT les `entity_id` exacts ci-dessous pour répondre ou créer vos cartes Lovelace !",
             "",
-            f"*Dernière mise à jour : {categorized.get('scanned_at', 'maintenant')}*",
+            "> Les valeurs (températures, états, positions, consommations) ne figurent PAS ici : "
+            "lis-les avec `ha_get_state`, elles sont toujours à jour.",
             "",
         ]
 
         # 1. Weather
-        weather_list = categorized.get("weather", [])
+        weather_list = by_name(categorized.get("weather", []))
         lines.append("## 1. Météo")
         if weather_list:
             for w in weather_list:
-                lines.append(f"- **`{w['entity_id']}`** : {w['name']} (État actuel : {w['state']})")
+                lines.append(f"- **`{w['entity_id']}`** : {w['name']}")
         else:
             lines.append("- *Aucune entité météo active trouvée.*")
         lines.append("")
 
         # 2. Climate / Radiators / Thermostats
-        climates = categorized.get("climates", [])
+        climates = by_name(categorized.get("climates", []))
         lines.append(f"## 2. Chauffage, Climatisation & Thermostats ({len(climates)} entités)")
         if climates:
-            lines.append("| Nom convivial | Entity ID | État |")
-            lines.append("| :--- | :--- | :--- |")
+            lines.append("| Nom convivial | Entity ID |")
+            lines.append("| :--- | :--- |")
             for c in climates:
-                badge = "🟢" if c["is_active"] else "⚪ (indispo)"
-                lines.append(f"| {c['name']} | `{c['entity_id']}` | {badge} {c['state']} |")
+                lines.append(f"| {c['name']} | `{c['entity_id']}` |")
         else:
             lines.append("- *Aucun thermostat trouvé.*")
         lines.append("")
 
         # 3. Ambient Room Temperatures
         temps = categorized.get("temperatures", [])
-        # Filter for top room temperatures (ambient)
-        ambient_temps = [t for t in temps if t["is_active"] and not any(k in t["name"].lower() for k in ("minimale", "slope", "chaudiere", "chaudière", "consigne"))]
-        lines.append(f"## 3. Températures d'Ambiance Principales ({len(ambient_temps)} actives)")
+        # Room temperatures (ambient). Availability is ignored on purpose: a sensor
+        # going offline for a moment must not change the prompt.
+        ambient_temps = by_name([t for t in temps if not any(k in t["name"].lower() for k in ("minimale", "slope", "chaudiere", "chaudière", "consigne"))])
+        lines.append(f"## 3. Températures d'Ambiance Principales ({len(ambient_temps)} capteurs)")
         if ambient_temps:
-            lines.append("| Pièce / Capteur | Entity ID | Valeur |")
+            lines.append("| Pièce / Capteur | Entity ID | Unité |")
             lines.append("| :--- | :--- | :--- |")
             for t in ambient_temps[:20]:
-                lines.append(f"| {t['name']} | `{t['entity_id']}` | **{t['state']} {t['unit']}** |")
+                lines.append(f"| {t['name']} | `{t['entity_id']}` | {t['unit']} |")
         lines.append("")
 
         # 4. Energy & Heating Consumption
-        energies = categorized.get("energy_heating", [])
-        active_energies = [e for e in energies if e["is_active"]]
-        lines.append(f"## 4. Consommation & Énergie Chauffage ({len(active_energies)} capteurs actifs)")
+        active_energies = by_name(categorized.get("energy_heating", []))
+        lines.append(f"## 4. Consommation & Énergie Chauffage ({len(active_energies)} capteurs)")
         if active_energies:
-            lines.append("| Équipement / Mesure | Entity ID | Valeur Actuelle |")
+            lines.append("| Équipement / Mesure | Entity ID | Unité |")
             lines.append("| :--- | :--- | :--- |")
             for e in active_energies[:20]:
-                lines.append(f"| {e['name']} | `{e['entity_id']}` | **{e['state']} {e['unit']}** |")
+                lines.append(f"| {e['name']} | `{e['entity_id']}` | {e['unit']} |")
         lines.append("")
 
         # 5. Covers / Shutters
-        covers = categorized.get("covers", [])
+        covers = by_name(categorized.get("covers", []))
         lines.append(f"## 5. Volets, Stores & Portails ({len(covers)} entités)")
         if covers:
-            lines.append("| Nom | Entity ID | Position / État |")
-            lines.append("| :--- | :--- | :--- |")
+            lines.append("| Nom | Entity ID |")
+            lines.append("| :--- | :--- |")
             for cov in covers:
-                lines.append(f"| {cov['name']} | `{cov['entity_id']}` | {cov['state']} |")
+                lines.append(f"| {cov['name']} | `{cov['entity_id']}` |")
         lines.append("")
 
         # 6. Lovelace Fast-Path Card Templates
@@ -325,17 +334,8 @@ class HaIndexer:
                 logger.debug("Error reading inventory file %s: %s", path, ex)
         return None
 
-    def run_indexing(
-        self,
-        work_dir: Optional[str] = None,
-        data_dir: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Execute full indexing and write context and json files."""
-        states = self.fetch_all_states()
-        categorized = self.categorize_entities(states)
-        md_content = self.generate_markdown(categorized)
-
-        # Output targets
+    def output_targets(self, work_dir: Optional[str] = None, data_dir: Optional[str] = None) -> Tuple[List[Path], List[Path]]:
+        """Where run_indexing() writes HA_CONTEXT.md and ha_inventory.json."""
         targets_md = []
         targets_json = []
 
@@ -359,13 +359,36 @@ class HaIndexer:
         targets_md.append(default_local / "HA_CONTEXT.md")
         targets_json.append(default_local / "ha_inventory.json")
 
-        # Write markdown context files
+        return targets_md, targets_json
+
+    def run_indexing(
+        self,
+        work_dir: Optional[str] = None,
+        data_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Execute full indexing and write context and json files."""
+        states = self.fetch_all_states()
+        if not states:
+            # HA unreachable or no token: keep the last inventory rather than empty it.
+            return {"success": False, "changed": False, "total_entities": 0, "counts": {},
+                    "error": "Aucune entité reçue de Home Assistant : inventaire précédent conservé."}
+        categorized = self.categorize_entities(states)
+        md_content = self.generate_markdown(categorized)
+
+        targets_md, targets_json = self.output_targets(work_dir, data_dir)
+
+        # Write markdown context files, only where the content changed: an
+        # unchanged inventory keeps the prompt (and its cache) as it is.
         written_md = []
+        changed = False
         for p in targets_md:
             try:
+                if p.is_file() and p.read_text(encoding="utf-8") == md_content:
+                    continue
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(md_content, encoding="utf-8")
                 written_md.append(str(p))
+                changed = True
             except Exception as ex:
                 logger.debug("Could not write %s: %s", p, ex)
 
@@ -390,6 +413,7 @@ class HaIndexer:
 
         return {
             "success": True,
+            "changed": changed,
             "total_entities": len(states),
             "counts": {
                 "weather": len(categorized.get("weather", [])),

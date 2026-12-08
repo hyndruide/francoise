@@ -81,13 +81,23 @@ export function getToolFriendlyName(toolName, params) {
   return label;
 }
 
+// Dollars, as the providers bill: "0,0042 $", "0,12 $".
+export function formatCost(usd) {
+  if (!usd) return '0 $';
+  const digits = usd < 0.01 ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: 3 };
+  return `${usd.toLocaleString('fr-FR', digits)} $`;
+}
+
 export function renderTokenBadge(usage, fallbackTokens) {
   if (!usage && !fallbackTokens) return '';
   const total = usage && usage.total_tokens !== undefined ? usage.total_tokens : fallbackTokens;
   if (!total) return '';
   const totalFmt = formatTokens(total);
   const remPct = usage && usage.remaining_percent !== undefined ? usage.remaining_percent : null;
-  const label = remPct !== null ? `⚡ ${totalFmt} • ${remPct}% libre` : `⚡ ${totalFmt} tokens`;
+  const hasCost = usage && typeof usage.cost_usd === 'number';
+  const costFmt = hasCost ? formatCost(usage.cost_usd) : '';
+  let label = remPct !== null ? `⚡ ${totalFmt} • ${remPct}% libre` : `⚡ ${totalFmt} tokens`;
+  if (hasCost) label += ` • ${costFmt}`;
 
   if (!usage) {
     return `<span class="token-pill">${escapeHtml(label)}</span>`;
@@ -101,6 +111,19 @@ export function renderTokenBadge(usage, fallbackTokens) {
   const remTokensFmt = formatTokens(usage.remaining_tokens);
   const limitFmt = formatTokens(usage.context_limit);
   const sourceLabel = usage.source === 'exact' ? '✅ Source : LLM (exact)' : '⚡ Source : Estimée';
+  const cacheRead = usage.cache_read_input_tokens || 0;
+  const cacheWrite = usage.cache_creation_input_tokens || 0;
+  const cacheRow = (cacheRead || cacheWrite)
+    ? `<div>♻️ dont cache : <strong>${formatTokens(cacheRead)}</strong> relus` +
+      (cacheWrite ? `, <strong>${formatTokens(cacheWrite)}</strong> écrits` : '') + `</div>`
+    : '';
+  const requestsRow = usage.requests > 1
+    ? `<div>🔁 Requêtes à l'IA : <strong>${usage.requests}</strong> (une par série d'appels d'outils)</div>`
+    : '';
+  const costRow = hasCost
+    ? `<div style="margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.1);">` +
+      `💲 Coût estimé : <strong>${costFmt}</strong> <span style="color: #9ca3af;">(tarif public, hors recherches web)</span></div>`
+    : '';
 
   return `
     <span class="token-pill" tabindex="0" title="Consommation de tokens & Contexte restant">
@@ -110,8 +133,11 @@ export function renderTokenBadge(usage, fallbackTokens) {
           Consommation : ${Number(total).toLocaleString()} tokens
         </div>
         <div>📥 Entrée (Prompt & Contexte) : <strong>${inFmt}</strong> tokens</div>
+        ${cacheRow}
         ${thinkRow}
         <div>📤 Sortie (Réponse) : <strong>${outFmt}</strong> tokens</div>
+        ${requestsRow}
+        ${costRow}
         <div style="margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.1);">
           📊 Fenêtre : <strong>${remPct}% libre</strong> (${remTokensFmt} restants sur ${limitFmt})
         </div>

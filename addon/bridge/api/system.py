@@ -140,6 +140,7 @@ def scan_inventory(req: Request) -> Response:
     res = req.app.ha_indexer.run_indexing()
     return HTTPStatus.OK, {
         "success": res.get("success", True),
+        "error": res.get("error"),
         "counts": res.get("counts"),
         "scanned_at": res.get("scanned_at"),
         "inventory": res.get("data"),

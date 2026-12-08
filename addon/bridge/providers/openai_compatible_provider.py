@@ -63,6 +63,27 @@ def is_gemini_chat_model(model_id: str) -> bool:
     return mid.startswith("gemini") and not any(m in mid for m in _GEMINI_NON_CHAT_MARKERS)
 
 
+def add_usage(total: Dict[str, Any], usage: Dict[str, Any]) -> None:
+    """Adds one request's OpenAI-format usage to the turn's total (Anthropic-style keys)."""
+    if not usage:
+        return
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    reasoning = int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+    total["input_tokens"] = total.get("input_tokens", 0) + prompt
+    total["output_tokens"] = total.get("output_tokens", 0) + completion
+    total["total_tokens"] = total.get("total_tokens", 0) + int(usage.get("total_tokens") or prompt + completion)
+    total["cache_read_input_tokens"] = total.get("cache_read_input_tokens", 0) + cached
+    total["thinking_tokens"] = total.get("thinking_tokens", 0) + reasoning
+    total["requests"] = total.get("requests", 0) + 1
+    if usage.get("cost") is not None:
+        try:
+            total["cost"] = total.get("cost", 0.0) + float(usage["cost"])
+        except (TypeError, ValueError):
+            pass
+
+
 class OpenAICompatibleProvider(BaseProvider):
     """Handles communication with any OpenAI-compatible API endpoint."""
 
@@ -320,7 +341,7 @@ class OpenAICompatibleProvider(BaseProvider):
 
         accumulated_full_text = ""
         step_counter = 0
-        last_usage: Dict[str, Any] = {}
+        usage_total: Dict[str, Any] = {}
         start_time = time.time()
         max_tool_rounds = 10  # safety limit for tool calls loop
         final_round = False  # last request: tools disabled, the model must answer
@@ -341,6 +362,8 @@ class OpenAICompatibleProvider(BaseProvider):
                 "tools": ha_tools_defs + WEB_TOOL_DEFINITIONS,
                 "tool_choice": "none" if final_round else "auto",
             }
+            if self._provider_id == "openrouter":
+                req_body["usage"] = {"include": True}  # OpenRouter returns the request's cost in usage.cost
 
             headers = {
                 "Content-Type": "application/json",
@@ -362,6 +385,7 @@ class OpenAICompatibleProvider(BaseProvider):
             tool_calls_accumulator: Dict[int, Dict[str, Any]] = {}
             open_by_index: Dict[int, Dict[str, Any]] = {}
             turn_text_delta = ""
+            round_usage: Dict[str, Any] = {}
 
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -384,7 +408,7 @@ class OpenAICompatibleProvider(BaseProvider):
                             continue
 
                         if chunk.get("usage"):
-                            last_usage = chunk["usage"]
+                            round_usage = chunk["usage"]  # the last one of the stream is the request's total
 
                         choices = chunk.get("choices", [])
                         if not choices:
@@ -422,6 +446,8 @@ class OpenAICompatibleProvider(BaseProvider):
                 logger.error("Streaming error with %s: %s", self.display_name, ex)
                 yield {"type": "error", "error": f"Erreur de communication : {ex}"}
                 return
+
+            add_usage(usage_total, round_usage)  # every request of the turn is billed, not only the last
 
             if final_round:
                 break  # tool calls are ignored here, whatever the model sent
@@ -499,5 +525,5 @@ class OpenAICompatibleProvider(BaseProvider):
             "type": "done",
             "response": accumulated_full_text,
             "duration_seconds": duration,
-            "usage": last_usage,
+            "usage": {**usage_total, "model": chosen_model} if usage_total else usage_total,
         }
