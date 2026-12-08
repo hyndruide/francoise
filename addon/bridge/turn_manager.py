@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from bridge.pricing import estimate_cost
 from bridge.providers.common import conversation_history
 
 logger = logging.getLogger("chassitant.turn_manager")
@@ -78,10 +79,11 @@ def normalize_token_usage(
     response_text: str = "",
 ) -> Dict[str, Any]:
     """Standardize token usage across all LLM providers and compute remaining capacity."""
+    raw = raw_usage or {}
+    model = raw.get("model") or model  # the model the provider actually used ("default" resolved)
     context_limit = get_model_context_limit(provider_id, model)
     effective_model = model or "default"
 
-    raw = raw_usage or {}
     has_exact = bool(raw.get("total_tokens") or raw.get("input_tokens") or raw.get("prompt_tokens"))
 
     if has_exact:
@@ -104,7 +106,7 @@ def normalize_token_usage(
     remaining_pct = round((remaining_tokens / max(1, context_limit)) * 100, 1)
     used_pct = round((total_tokens / max(1, context_limit)) * 100, 1)
 
-    return {
+    out: Dict[str, Any] = {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "thinking_tokens": thinking_tokens,
@@ -116,6 +118,15 @@ def normalize_token_usage(
         "model": effective_model,
         "source": source,
     }
+    if has_exact:
+        # Prompt cache and number of API requests (one per tool round), when the provider reports them.
+        for key in ("cache_read_input_tokens", "cache_creation_input_tokens", "requests"):
+            if raw.get(key):
+                out[key] = int(raw[key])
+        cost = estimate_cost(provider_id, model, raw)
+        if cost is not None:
+            out["cost_usd"] = round(cost, 6)
+    return out
 
 
 def build_usage_report(

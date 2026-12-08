@@ -1480,6 +1480,91 @@ class TestDocsLibrary(unittest.TestCase):
         self.assertIn("N'annonce une action comme faite", prompt)
 
 
+class TestUsageAndCost(unittest.TestCase):
+    def test_openai_usage_is_summed_over_tool_rounds(self) -> None:
+        from bridge.providers.openai_compatible_provider import add_usage
+        total: Dict[str, Any] = {}
+        add_usage(total, {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
+                          "prompt_tokens_details": {"cached_tokens": 800}})
+        add_usage(total, {"prompt_tokens": 1200, "completion_tokens": 100, "total_tokens": 1300,
+                          "completion_tokens_details": {"reasoning_tokens": 40}, "cost": 0.002})
+        add_usage(total, {})
+        self.assertEqual(total, {"input_tokens": 2200, "output_tokens": 150, "total_tokens": 2350,
+                                 "cache_read_input_tokens": 800, "thinking_tokens": 40, "requests": 2,
+                                 "cost": 0.002})
+
+    def test_cost_from_price_table_with_cache(self) -> None:
+        from bridge.pricing import estimate_cost
+        # Opus 5.5: $4 in, $20 out, $0.20 cache read, cache write 1.25x the input price.
+        usage = {"input_tokens": 1_000_000, "cache_read_input_tokens": 500_000,
+                 "cache_creation_input_tokens": 100_000, "output_tokens": 10_000}
+        expected = 0.4 * 4 + 0.5 * 0.20 + 0.1 * 4 * 1.25 + 0.01 * 20
+        self.assertAlmostEqual(estimate_cost("anthropic", "claude-opus-5-5", usage), expected)
+        # Longest prefix wins: flash-lite is not priced as flash.
+        self.assertAlmostEqual(estimate_cost("gemini", "models/gemini-2.5-flash-lite", {"input_tokens": 1_000_000}), 0.10)
+        self.assertIsNone(estimate_cost("gemini", "gemini-9-ultra", {"input_tokens": 10}))
+        self.assertIsNone(estimate_cost("groq", "llama", {"input_tokens": 10}))
+        self.assertEqual(estimate_cost("ollama", "llama3", {"input_tokens": 10}), 0.0)
+        self.assertEqual(estimate_cost("openrouter", "x", {"input_tokens": 10, "cost": 0.0123}), 0.0123)
+
+    def test_normalized_usage_keeps_cache_and_uses_the_real_model(self) -> None:
+        from bridge.turn_manager import normalize_token_usage
+        raw = {"input_tokens": 20_000, "output_tokens": 500, "total_tokens": 20_500,
+               "cache_read_input_tokens": 18_000, "requests": 3, "model": "claude-opus-5-5"}
+        res = normalize_token_usage(raw, provider_id="anthropic", model="default")
+        self.assertEqual((res["model"], res["cache_read_input_tokens"], res["requests"]), ("claude-opus-5-5", 18_000, 3))
+        self.assertAlmostEqual(res["cost_usd"], round((2000 * 4 + 18_000 * 0.2 + 500 * 20) / 1e6, 6))
+        self.assertNotIn("cost_usd", normalize_token_usage({"input_tokens": 5}, provider_id="groq", model="llama"))
+
+
+class TestHaIndexer(unittest.TestCase):
+    STATES = [
+        {"entity_id": "climate.salon", "state": "heat", "attributes": {"friendly_name": "Salon"}},
+        {"entity_id": "sensor.salon_temperature", "state": "19.5",
+         "attributes": {"friendly_name": "Température Salon", "unit_of_measurement": "°C", "device_class": "temperature"}},
+        {"entity_id": "cover.volet_bureau", "state": "closing", "attributes": {"friendly_name": "Volet Bureau"}},
+        {"entity_id": "weather.home", "state": "sunny", "attributes": {"friendly_name": "Maison"}},
+    ]
+
+    def _indexer(self, states: List[Dict[str, Any]]) -> Any:
+        from bridge.ha_indexer import HaIndexer
+        indexer = HaIndexer(token="t", base_url="http://ha.invalid")
+        indexer.fetch_all_states = lambda: [dict(s) for s in states]  # type: ignore[method-assign]
+        return indexer
+
+    def test_context_has_ids_but_no_values_or_timestamp(self) -> None:
+        indexer = self._indexer(self.STATES)
+        md = indexer.generate_markdown(indexer.categorize_entities(self.STATES))
+        for eid in ("climate.salon", "sensor.salon_temperature", "cover.volet_bureau", "weather.home"):
+            self.assertIn(eid, md)
+        for value in ("19.5", "heat", "closing", "sunny", "Dernière mise à jour"):
+            self.assertNotIn(value, md)
+        self.assertIn("ha_get_state", md)
+
+    def test_file_rewritten_only_when_the_house_changes(self) -> None:
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, True)
+        md_path = work / "HA_CONTEXT.md"
+
+        def run(states: List[Dict[str, Any]]) -> Dict[str, Any]:
+            indexer = self._indexer(states)
+            indexer.output_targets = lambda *a: ([md_path], [work / "ha_inventory.json"])  # type: ignore[method-assign]
+            return indexer.run_indexing()
+
+        self.assertTrue(run(self.STATES)["changed"])
+        before = md_path.read_text(encoding="utf-8")
+        # Same entities, other values, sensors offline: the file (and the prompt cache) stay as they are.
+        self.assertFalse(run([dict(s, state="unavailable") for s in self.STATES])["changed"])
+        self.assertEqual(md_path.read_text(encoding="utf-8"), before)
+        # A new device: rewritten.
+        garage = {"entity_id": "cover.garage", "state": "closed", "attributes": {"friendly_name": "Garage"}}
+        self.assertTrue(run(self.STATES + [garage])["changed"])
+        self.assertIn("cover.garage", md_path.read_text(encoding="utf-8"))
+        # Home Assistant unreachable: the last inventory is kept.
+        self.assertFalse(run([])["success"])
+        self.assertIn("cover.garage", md_path.read_text(encoding="utf-8"))
+
+
 class TestServiceResult(unittest.TestCase):
     def test_changed_states_are_compacted(self) -> None:
         from bridge.providers.ha_tools import service_result

@@ -193,6 +193,7 @@ def _usage_dict(usage: Any) -> Dict[str, int]:
         "total_tokens": total_input + output,
         "cache_read_input_tokens": cache_read,
         "cache_creation_input_tokens": cache_write,
+        "requests": 1,  # summed over the tool rounds of the turn
     }
 
 
@@ -498,7 +499,7 @@ class AnthropicProvider(BaseProvider):
             "type": "done",
             "response": full_text,
             "duration_seconds": time.time() - start,
-            "usage": usage_total,
+            "usage": {**usage_total, "model": chosen_model} if usage_total else usage_total,
         }
 
     @staticmethod

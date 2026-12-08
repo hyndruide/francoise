@@ -41,6 +41,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("chassitant.server")
 
+# Seconds between two re-indexings of the house (HA_CONTEXT.md). Default: 1 hour.
+try:
+    REINDEX_INTERVAL = max(300, int(os.getenv("CHASSITANT_REINDEX_INTERVAL", "3600")))
+except ValueError:
+    REINDEX_INTERVAL = 3600
+
 
 def _default_web_dir() -> Path:
     """Locate the static web UI: <app>/web (addon/web locally, /app/web in the container)."""
@@ -112,17 +118,29 @@ def main() -> None:
     auth_ok, auth_msg = agy_cli.check_auth(timeout=5)
     print(f"🔐 Statut Google Antigravity : {auth_msg}", flush=True)
 
-    # Launch non-blocking background initial indexing so HA_CONTEXT.md is ready
-    def _run_boot_indexing() -> None:
+    # Background indexing: HA_CONTEXT.md at boot, then regenerated periodically by
+    # a plain script (no LLM) so new devices show up without restarting the add-on.
+    # The file is rewritten only when the inventory changed (prompt cache kept).
+    def _run_periodic_indexing() -> None:
         time.sleep(1.5)
-        try:
-            print("🏠 Indexation des entités et génération de HA_CONTEXT.md...", flush=True)
-            res = ha_indexer.run_indexing()
-            print(f"   -> {res.get('total_entities', 0)} entités scannées ({res.get('counts', {})})", flush=True)
-        except Exception as err:
-            logger.debug("Boot indexing notice: %s", err)
+        first = True
+        while True:
+            try:
+                if first:
+                    print("🏠 Indexation des entités et génération de HA_CONTEXT.md...", flush=True)
+                res = ha_indexer.run_indexing()
+                if first:
+                    print(f"   -> {res.get('total_entities', 0)} entités scannées ({res.get('counts', {})})", flush=True)
+                elif res.get("changed"):
+                    logger.info("HA_CONTEXT.md updated: the house inventory changed (%s entities)", res.get("total_entities"))
+                elif not res.get("success", True):
+                    logger.warning("Periodic indexing skipped: %s", res.get("error"))
+            except Exception as err:
+                logger.debug("Indexing notice: %s", err)
+            first = False
+            time.sleep(REINDEX_INTERVAL)
 
-    threading.Thread(target=_run_boot_indexing, daemon=True, name="BootIndexer").start()
+    threading.Thread(target=_run_periodic_indexing, daemon=True, name="HaIndexer").start()
 
     print(f"🚀 Serveur Chatbot Web UI (Ingress) : http://{host}:{ingress_port}", flush=True)
     print(f"📁 Fichiers statiques Web servis depuis : {web_dir}", flush=True)

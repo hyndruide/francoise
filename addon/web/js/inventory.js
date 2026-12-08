@@ -51,6 +51,8 @@ export async function rescanInventory() {
         el.inventoryLastScan.textContent = formatScanDate(res.scanned_at);
       }
       renderInventoryTable(el.inventorySearch ? el.inventorySearch.value.trim().toLowerCase() : '');
+    } else if (res && res.error) {
+      alert(`Scan impossible : ${res.error}`);
     }
   } catch (err) {
     alert(`Erreur lors du scan : ${err.message}`);
