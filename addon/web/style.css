@@ -1147,6 +1147,122 @@ html, body {
   cursor: not-allowed;
 }
 
+/* Quick model menu (chat input) */
+.model-menu {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.btn-model-menu {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  max-width: 190px;
+  padding: 0 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.btn-model-menu:hover,
+.btn-model-menu[aria-expanded="true"] {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.model-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-menu-caret {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.model-menu-popup {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 50;
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.model-menu-popup[hidden] {
+  display: none;
+}
+
+.model-menu-header {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.model-menu-list {
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.model-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-menu-item:hover,
+.model-menu-item:focus-visible {
+  background-color: var(--bg-surface-hover);
+  outline: none;
+}
+
+.model-menu-item.selected {
+  color: var(--accent-color);
+}
+
+.model-menu-check {
+  width: 14px;
+  flex-shrink: 0;
+}
+
+.model-menu-settings {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-color);
+  border-radius: 0 0 8px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  /* Phones: the icon only, the menu keeps the full names. */
+  .btn-model-menu .model-menu-label,
+  .btn-model-menu .model-menu-caret {
+    display: none;
+  }
+}
+
 .chat-input-box.drag-over {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 2px var(--accent-glow);

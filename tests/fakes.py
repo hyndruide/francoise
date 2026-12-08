@@ -19,7 +19,7 @@ class FakeProvider:
         return True, "Authentification active (fake)."
 
     def list_models(self) -> List[Dict[str, str]]:
-        return [{"id": "fake-model", "name": "Fake Model"}]
+        return [{"id": "fake-model", "name": "Fake Model"}, {"id": "fake-fast", "name": "Fake Fast"}]
 
     def get_quota_status(self) -> Dict[str, Any]:
         return {"provider": self.provider_id, "display_name": self.display_name, "summary": "Illimité (fake)"}

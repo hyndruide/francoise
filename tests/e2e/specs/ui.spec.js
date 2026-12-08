@@ -412,3 +412,30 @@ test.describe('photos', () => {
     await expect(page.locator('#messages-list .message-row.assistant').last()).toContainText('Voici une photo.');
   });
 });
+
+test('quick model menu switches the model used for the next message', async ({ page }) => {
+  const button = page.locator('#btn-model-menu');
+  await expect(button).toBeVisible();
+  await button.click();
+  const menu = page.locator('#model-menu-popup');
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('.model-menu-item[data-model]')).toHaveCount(2);
+  const saved = page.waitForRequest((r) => r.url().endsWith('/api/providers/config') && r.method() === 'POST');
+  await menu.getByRole('menuitemradio', { name: 'Fake Fast' }).click();
+  expect((await saved).postDataJSON()).toEqual({ provider: 'fake', config: { model: 'fake-fast' } });
+  await expect(menu).toBeHidden();
+  await expect(page.locator('#model-menu-label')).toHaveText('Fake Fast');
+
+  // The next message is sent with the chosen model.
+  await newChat(page);
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.postData()?.includes('Bonjour modèle'));
+  await page.locator('#prompt-input').fill('Bonjour modèle');
+  await page.locator('#prompt-input').press('Enter');
+  expect((await sent).postDataJSON().model).toBe('fake-fast');
+
+  // Reopened, the menu shows the choice; Escape closes it.
+  await button.click();
+  await expect(menu.locator('.model-menu-item.selected')).toHaveAttribute('data-model', 'fake-fast');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+});

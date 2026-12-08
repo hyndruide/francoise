@@ -7,6 +7,7 @@ import { initAttachments } from './attachments.js';
 import { loadConversations } from './conversations.js';
 import { initDrawer } from './drawer.js';
 import { initEventListeners } from './events.js';
+import { initModelMenu } from './model-menu.js';
 import { loadProviderQuotas, loadRtkStatus } from './quota.js';
 import { initSettingsModal, loadProviders } from './settings.js';
 import { state } from './state.js';
@@ -28,6 +29,7 @@ async function init() {
   initSettingsModal();
   initEventListeners();
   initAttachments();
+  initModelMenu();
   updateModelBadges();
   loadProviders();
   loadProviderQuotas();

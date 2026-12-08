@@ -283,4 +283,5 @@ export function updateModelBadges() {
   el.topbarModelText.textContent = `${provPrefix}${label}`;
   el.activeModelHint.textContent = `Moteur : ${provPrefix}${label}`;
   updateEffortBadge();
+  document.dispatchEvent(new CustomEvent('chassitant:model-changed'));
 }

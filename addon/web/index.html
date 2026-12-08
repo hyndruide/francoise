@@ -203,6 +203,14 @@
           <div class="chat-input-box">
             <button id="btn-attach" class="btn-attach" type="button" title="Joindre des photos ou des fichiers (ou collez / glissez-les)" aria-label="Joindre des photos ou des fichiers">📎</button>
             <input id="input-attach" type="file" multiple hidden>
+            <div class="model-menu">
+              <button id="btn-model-menu" class="btn-model-menu" type="button" aria-haspopup="menu" aria-expanded="false" title="Changer de modèle">
+                <span aria-hidden="true">✨</span>
+                <span id="model-menu-label" class="model-menu-label">Modèle</span>
+                <span class="model-menu-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="model-menu-popup" class="model-menu-popup" role="menu" aria-label="Choisir le modèle" hidden></div>
+            </div>
             <textarea
               id="prompt-input"
               class="chat-textarea"
