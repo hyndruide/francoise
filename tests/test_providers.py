@@ -1565,6 +1565,51 @@ class TestHaIndexer(unittest.TestCase):
         self.assertIn("cover.garage", md_path.read_text(encoding="utf-8"))
 
 
+class TestLocalCommands(unittest.TestCase):
+    def setUp(self) -> None:
+        self.backend = FakeBackend()
+        self.addCleanup(self.backend.close)
+
+    def test_only_short_command_like_messages_are_tried(self) -> None:
+        from bridge.local_commands import looks_like_command
+        for text in ("Allume la cuisine", "ferme les volets du salon", "Quelle est la température du salon ?"):
+            self.assertTrue(looks_like_command(text), text)
+        for text in ("", "/usage", "Pourquoi ma PAC se met en défaut ?", "Crée une automatisation pour les volets",
+                     "Comment régler le mode éco", "ligne 1\nligne 2", "allume " * 30):
+            self.assertFalse(looks_like_command(text), text)
+
+    def test_handled_by_home_assistant(self) -> None:
+        from bridge.local_commands import LOCAL_AGENT_ID, LocalAnswerProvider, try_local_command
+        self.backend.responses.append(lambda h: send_json(h, 200, {"response": {
+            "response_type": "action_done", "speech": {"plain": {"speech": "Cuisine allumée"}},
+            "data": {"success": [{"name": "Cuisine"}], "failed": [{"name": "Hotte"}]}}}))
+        out = try_local_command("Allume la cuisine", token="t", base_url=self.backend.url)
+        req = self.backend.requests[0]
+        self.assertEqual(req["path"], "/api/conversation/process")
+        self.assertEqual(req["body"], {"text": "Allume la cuisine", "agent_id": LOCAL_AGENT_ID})
+        self.assertEqual(req["headers"]["authorization"], "Bearer t")
+        self.assertEqual((out["speech"], out["failed"]), ("Cuisine allumée", ["Hotte"]))
+        events = list(LocalAnswerProvider("Allume la cuisine", out).process_stream())
+        self.assertEqual([e["type"] for e in events], ["tool_start", "tool_end", "text_delta", "done"])
+        self.assertIn("Sans réponse : Hotte", events[-1]["response"])
+        self.assertEqual(events[-1]["usage"], {"local": True})
+
+    def test_not_understood_or_unreachable_goes_to_the_ai(self) -> None:
+        from bridge.local_commands import try_local_command
+        self.backend.responses.append(lambda h: send_json(h, 200, {"response": {
+            "response_type": "error", "speech": {"plain": {"speech": "Désolé, je n'ai pas compris"}},
+            "data": {"code": "no_intent_match"}}}))
+        self.assertIsNone(try_local_command("Range la cuisine", token="t", base_url=self.backend.url))
+        self.backend.responses.append(lambda h: send_json(h, 500, {"message": "boom"}))
+        self.assertIsNone(try_local_command("Allume", token="t", base_url=self.backend.url))
+        self.assertIsNone(try_local_command("Allume", token="t", base_url="http://127.0.0.1:9"))
+
+    def test_local_usage_is_zero_cost(self) -> None:
+        from bridge.turn_manager import normalize_token_usage
+        res = normalize_token_usage({"local": True}, provider_id="home_assistant", model=None)
+        self.assertEqual((res["source"], res["total_tokens"], res["cost_usd"]), ("local", 0, 0.0))
+
+
 class TestServiceResult(unittest.TestCase):
     def test_changed_states_are_compacted(self) -> None:
         from bridge.providers.ha_tools import service_result

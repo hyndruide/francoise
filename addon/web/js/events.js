@@ -37,7 +37,7 @@ export function initEventListeners() {
       const messages = (conv && conv.messages) || [];
       let latest = null;
       for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'assistant' && (messages[i].usage || messages[i].tokens)) {
+        if (messages[i].role === 'assistant' && messages[i].usage?.source !== 'local' && (messages[i].usage || messages[i].tokens)) {
           latest = messages[i].usage || { total_tokens: messages[i].tokens };
           break;
         }

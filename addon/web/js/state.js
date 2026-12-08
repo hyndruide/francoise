@@ -27,6 +27,7 @@ export const state = {
       return saved !== null ? saved : DEFAULT_PRE_PROMPT;
     })(),
     mcpMode: localStorage.getItem('chassitant_mcp_mode') || 'eco',
+    localFirst: true, // read from the server at startup
   },
   providersList: [],
   activeProviderId: 'agy',
@@ -132,6 +133,7 @@ export const el = {
   selectModel: document.getElementById('select-model'),
   selectEffort: document.getElementById('select-effort'),
   selectMcpMode: document.getElementById('select-mcp-mode'),
+  selectLocalFirst: document.getElementById('select-local-first'),
   inputTimeout: document.getElementById('input-timeout'),
   selectPersonality: document.getElementById('select-personality'),
   personalityPreview: document.getElementById('personality-preview'),

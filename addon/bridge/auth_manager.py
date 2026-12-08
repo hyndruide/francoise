@@ -194,6 +194,7 @@ class AuthManager:
         self._config.setdefault("default_model", "default")
         self._config.setdefault("default_effort", "low")
         self._config.setdefault("mcp_mode", "eco")
+        self._config.setdefault("local_first", True)
 
         # Export Gemini API key to environment if configured
         if self._config.get("gemini_api_key"):
@@ -301,6 +302,14 @@ class AuthManager:
         """Store configured MCP tool mode ('eco' or 'full')."""
         clean_mode = "full" if str(mode).strip().lower() == "full" else "eco"
         self._config["mcp_mode"] = clean_mode
+        self.save_config()
+
+    def get_local_first(self) -> bool:
+        """Whether simple commands go to Home Assistant's built-in agent before the AI."""
+        return bool(self._config.get("local_first", True))
+
+    def set_local_first(self, enabled: bool) -> None:
+        self._config["local_first"] = bool(enabled)
         self.save_config()
 
     def validate_token(self, token: Optional[str]) -> bool:

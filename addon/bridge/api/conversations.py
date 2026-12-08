@@ -7,6 +7,7 @@ from http import HTTPStatus
 
 from bridge.attachments import AttachmentError, default_prompt
 from bridge.httpd.router import Request, Response, Router
+from bridge.local_commands import LOCAL_USAGE, LocalAnswerProvider, local_reply_text, looks_like_command, try_local_command
 from bridge.providers.common import conversation_history
 from bridge.services.turns import inject_system_prompt, run_sync_turn
 
@@ -119,6 +120,12 @@ def send_message(req: Request, conv_id: str) -> Response:
     provider = app.provider_factory.get_active_provider()
     skip_permissions = app.auth_manager.get_skip_permissions()
 
+    # Level 0: a simple command Home Assistant understands on its own is done
+    # without any AI (zero token); anything else goes to the provider as before.
+    local = None
+    if prompt and not images and not files and app.auth_manager.get_local_first() and looks_like_command(prompt):
+        local = try_local_command(prompt)
+
     if req.body.get("stream", True):
         # Start or subscribe to a background turn (it keeps running if the client leaves).
         turn = app.turn_manager.start_turn(
@@ -130,7 +137,7 @@ def send_message(req: Request, conv_id: str) -> Response:
             effort=effort,
             timeout=timeout,
             pre_prompt=pre_prompt,
-            provider=provider,
+            provider=LocalAnswerProvider(prompt, local) if local else provider,
             skip_permissions=skip_permissions,
             images=images,
             files=files,
@@ -138,6 +145,23 @@ def send_message(req: Request, conv_id: str) -> Response:
         )
         req.handler.stream_turn_sse(turn)
         return None
+
+    if local:
+        from bridge.turn_manager import normalize_token_usage
+
+        usage = normalize_token_usage(dict(LOCAL_USAGE), provider_id="home_assistant", model=None)
+        assistant_msg = app.conv_store.add_message(
+            conv_id=conv_id, role="assistant", text=local_reply_text(local), tokens=0,
+            duration=local.get("duration"), usage=usage,
+        )
+        return HTTPStatus.OK, {
+            "success": True,
+            "message": assistant_msg,
+            "conversation": app.conv_store.get_conversation(conv_id),
+            "status": "completed",
+            "duration_seconds": local.get("duration"),
+            "usage": usage,
+        }
 
     # Synchronous mode. API providers get the history + the pre-prompt as system
     # prompt; CLI providers get the pre-prompt inline on the first turn only.

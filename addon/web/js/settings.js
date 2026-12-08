@@ -188,6 +188,9 @@ export function initSettingsModal() {
     state.settings.model = el.selectModel ? el.selectModel.value : 'default';
     state.settings.effort = el.selectEffort.value;
     state.settings.timeout = parseInt(el.inputTimeout.value || '300', 10);
+    if (el.selectLocalFirst) {
+      state.settings.localFirst = el.selectLocalFirst.value !== 'off';
+    }
     if (el.selectMcpMode) {
       state.settings.mcpMode = el.selectMcpMode.value || 'eco';
       localStorage.setItem('chassitant_mcp_mode', state.settings.mcpMode);
@@ -209,6 +212,7 @@ export function initSettingsModal() {
           model: state.settings.model,
           effort: state.settings.effort,
           mcp_mode: state.settings.mcpMode,
+          local_first: state.settings.localFirst,
         }),
       });
     } catch (e) {
@@ -332,6 +336,7 @@ export function openSettings(activeTabId = null) {
   renderProviderModels(state.activeProviderId || 'agy', state.settings.model);
 
   if (el.selectMcpMode) el.selectMcpMode.value = state.settings.mcpMode || 'eco';
+  if (el.selectLocalFirst) el.selectLocalFirst.value = state.settings.localFirst === false ? 'off' : 'on';
   el.selectEffort.value = state.settings.effort;
   el.inputTimeout.value = state.settings.timeout;
   if (el.inputPrePrompt) {

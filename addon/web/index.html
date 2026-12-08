@@ -524,6 +524,15 @@
           </div>
 
           <div class="form-group">
+            <label class="form-label">Commandes simples</label>
+            <select id="select-local-first" class="form-select">
+              <option value="on" selected>🏠 Home Assistant d'abord — 0 token (Recommandé)</option>
+              <option value="off">✨ Toujours passer par l'IA</option>
+            </select>
+            <span class="form-help">Les commandes courtes que Home Assistant comprend seul (« allume la cuisine », « quelle est la température du salon ? ») sont exécutées sans IA : instantané et gratuit. Le reste part à l'IA comme d'habitude. Seules les entités exposées à Assist sont concernées.</span>
+          </div>
+
+          <div class="form-group">
             <label class="form-label">Délai d'expiration maximal (secondes)</label>
             <input type="number" id="input-timeout" class="form-input" value="300" min="60" max="900" />
             <span class="form-help">Temps maximal alloué à l'IA pour réfléchir et appeler les outils Home Assistant (recommandé: 300s).</span>

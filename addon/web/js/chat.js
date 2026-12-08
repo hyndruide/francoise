@@ -63,6 +63,7 @@ export function getToolFriendlyName(toolName, params) {
     view_file: "Consultation de fichier",
     write_to_file: "Écriture de fichier",
     run_command: "Commande système",
+    ha_local_command: "Home Assistant (commande locale, sans IA)",
   };
 
   let label = map[toolName] || toolName;
@@ -89,6 +90,9 @@ export function formatCost(usd) {
 }
 
 export function renderTokenBadge(usage, fallbackTokens) {
+  if (usage && usage.source === 'local') {
+    return `<span class="token-pill" title="Exécuté par Home Assistant lui-même, sans IA">🏠 Home Assistant • 0 token</span>`;
+  }
   if (!usage && !fallbackTokens) return '';
   const total = usage && usage.total_tokens !== undefined ? usage.total_tokens : fallbackTokens;
   if (!total) return '';
@@ -157,7 +161,7 @@ export function updateContextGauge(conv) {
   const messages = conv.messages || [];
   let latestUsage = null;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'assistant' && (messages[i].usage || messages[i].tokens)) {
+    if (messages[i].role === 'assistant' && messages[i].usage?.source !== 'local' && (messages[i].usage || messages[i].tokens)) {
       latestUsage = messages[i].usage || { total_tokens: messages[i].tokens };
       break;
     }

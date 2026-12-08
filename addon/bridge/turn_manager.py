@@ -80,6 +80,11 @@ def normalize_token_usage(
 ) -> Dict[str, Any]:
     """Standardize token usage across all LLM providers and compute remaining capacity."""
     raw = raw_usage or {}
+    if raw.get("local"):
+        # Answered by Home Assistant's own sentence matcher: no AI, no token.
+        return {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "total_tokens": 0,
+                "context_limit": 0, "remaining_tokens": 0, "remaining_percent": 100.0, "used_percent": 0.0,
+                "model": "home-assistant", "source": "local", "cost_usd": 0.0}
     model = raw.get("model") or model  # the model the provider actually used ("default" resolved)
     context_limit = get_model_context_limit(provider_id, model)
     effective_model = model or "default"

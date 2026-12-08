@@ -44,6 +44,9 @@ async function init() {
       if (serverSettings.personality && !localStorage.getItem('chassitant_personality')) {
         state.settings.personality = serverSettings.personality;
       }
+      if (typeof serverSettings.local_first === 'boolean') {
+        state.settings.localFirst = serverSettings.local_first;
+      }
       if (serverSettings.mcp_mode && !localStorage.getItem('chassitant_mcp_mode')) {
         state.settings.mcpMode = serverSettings.mcp_mode;
       }

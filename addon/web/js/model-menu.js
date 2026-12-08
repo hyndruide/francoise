@@ -13,6 +13,39 @@ function activeProvider() {
   return (state.providersList || []).find((p) => p.id === state.activeProviderId) || null;
 }
 
+// Models of the active provider fetched by the menu itself (GET /api/models), used
+// while the full provider list (slow: it queries every provider) is not loaded yet.
+let fetchedModels = null;
+let fetchedProvider = null;
+let fetching = null;
+
+function availableModels(prov) {
+  if (prov?.models?.length) return prov.models;
+  if (fetchedProvider === state.activeProviderId && fetchedModels?.length) return fetchedModels;
+  return null;
+}
+
+function fetchActiveModels() {
+  if (!fetching) {
+    fetching = apiCall('/api/models')
+      .then((res) => {
+        if (res && Array.isArray(res.models)) {
+          fetchedModels = res.models;
+          fetchedProvider = res.provider || state.activeProviderId;
+          // Full provider list not loaded yet: the server says which one is active.
+          if (res.provider && !activeProvider()) state.activeProviderId = res.provider;
+        }
+      })
+      .catch((err) => console.debug('Failed loading models:', err))
+      .finally(() => {
+        fetching = null;
+        if (!el.modelMenuPopup.hidden) renderMenu();
+        updateModelMenuButton();
+      });
+  }
+  return fetching;
+}
+
 function currentModelId(prov) {
   const chosen = state.settings.model || 'default';
   if (chosen !== 'default') return chosen;
@@ -20,7 +53,7 @@ function currentModelId(prov) {
 }
 
 function modelName(prov, id) {
-  const m = (prov?.models || []).find((x) => x.id === id);
+  const m = (availableModels(prov) || []).find((x) => x.id === id);
   if (m) return m.name;
   return id === 'default' ? 'Par défaut' : String(id).split('/').pop();
 }
@@ -37,8 +70,9 @@ export function updateModelMenuButton() {
 function renderMenu() {
   const prov = activeProvider();
   const current = currentModelId(prov);
-  const models = prov?.models?.length ? prov.models : [{ id: 'default', name: 'Par défaut' }];
-  const items = models.map((m) => {
+  const loaded = availableModels(prov);
+  const models = loaded || [{ id: 'default', name: 'Par défaut' }];
+  let items = models.map((m) => {
     const selected = m.id === current;
     return `<button type="button" class="model-menu-item${selected ? ' selected' : ''}" role="menuitemradio"
       aria-checked="${selected}" data-model="${escapeHtml(m.id)}">
@@ -46,6 +80,11 @@ function renderMenu() {
       <span class="model-menu-name">${escapeHtml(m.name || m.id)}</span>
     </button>`;
   }).join('');
+  if (!loaded) {
+    items += fetching
+      ? '<div class="model-menu-note">Chargement des modèles…</div>'
+      : '<div class="model-menu-note">Liste des modèles indisponible pour le moment.</div>';
+  }
   el.modelMenuPopup.innerHTML = `
     <div class="model-menu-header">${escapeHtml(prov ? prov.name : 'Fournisseur IA')}</div>
     <div class="model-menu-list">${items}</div>
@@ -53,6 +92,7 @@ function renderMenu() {
 }
 
 function openMenu() {
+  if (!availableModels(activeProvider())) fetchActiveModels();
   renderMenu();
   el.modelMenuPopup.hidden = false;
   el.btnModelMenu.setAttribute('aria-expanded', 'true');
