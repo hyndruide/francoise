@@ -1242,6 +1242,12 @@ html, body {
   color: var(--accent-color);
 }
 
+.model-menu-note {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .model-menu-check {
   width: 14px;
   flex-shrink: 0;

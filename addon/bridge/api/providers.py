@@ -56,4 +56,9 @@ def configure_provider(req: Request) -> Response:
 
 @router.route("GET", "/api/models")
 def list_models(req: Request) -> Response:
-    return HTTPStatus.OK, {"success": True, "models": req.app.provider_factory.get_active_provider().list_models()}
+    factory = req.app.provider_factory
+    return HTTPStatus.OK, {
+        "success": True,
+        "provider": factory.get_active_provider_id(),
+        "models": factory.get_active_provider().list_models(),
+    }

@@ -290,6 +290,47 @@ class TestConversationsApi(ApiContractTestCase):
         self.assertEqual(msgs[-1]["role"], "assistant")
         self.assertIn(self.provider.reply, msgs[-1]["text"])
 
+    LOCAL = {"speech": "Cuisine allumée", "response_type": "action_done", "failed": [], "duration": 0.1}
+
+    def test_simple_command_handled_by_home_assistant_without_ai(self) -> None:
+        conv_id = self.new_conversation()
+        calls = len(self.provider.calls)
+        with mock.patch("bridge.api.conversations.try_local_command", return_value=self.LOCAL) as local:
+            status, data, _ = self.call(
+                "POST", f"/api/conversations/{conv_id}/send", {"prompt": "Allume la cuisine", "stream": False}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(data["message"]["text"], "Cuisine allumée")
+            self.assertEqual((data["usage"]["source"], data["usage"]["total_tokens"]), ("local", 0))
+            # Streaming: same answer, stored with its step.
+            conv2 = self.new_conversation()
+            status, body, _ = self.call("POST", f"/api/conversations/{conv2}/send", {"prompt": "Allume la cuisine"})
+            self.assertIn("finished", body)
+        local.assert_called_with("Allume la cuisine")
+        self.assertEqual(len(self.provider.calls), calls)  # the AI was never called
+        for _ in range(20):
+            msgs = self.call("GET", f"/api/conversations/{conv2}")[1]["conversation"]["messages"]
+            if len(msgs) >= 2:
+                break
+            time.sleep(0.05)
+        self.assertEqual(msgs[-1]["text"], "Cuisine allumée")
+        self.assertEqual(msgs[-1]["steps"][0]["tool"], "ha_local_command")
+
+    def test_local_commands_can_be_turned_off_and_skip_questions(self) -> None:
+        conv_id = self.new_conversation()
+        with mock.patch("bridge.api.conversations.try_local_command", return_value=self.LOCAL) as local:
+            self.call("POST", f"/api/conversations/{conv_id}/send", {"prompt": "Pourquoi la PAC chauffe ?", "stream": False})
+            local.assert_not_called()
+            self.call("POST", "/api/settings", {"local_first": False})
+            try:
+                status, data, _ = self.call(
+                    "POST", f"/api/conversations/{conv_id}/send", {"prompt": "Allume la cuisine", "stream": False}
+                )
+            finally:
+                self.call("POST", "/api/settings", {"local_first": True})
+            local.assert_not_called()
+        self.assertEqual(data["message"]["text"], self.provider.reply)
+
     def test_send_photo_without_text(self) -> None:
         conv_id = self.new_conversation("Nouvelle discussion")
         self.provider.calls.clear()

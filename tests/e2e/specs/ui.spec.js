@@ -439,3 +439,16 @@ test('quick model menu switches the model used for the next message', async ({ p
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
 });
+
+test('quick model menu lists the models while the provider list is still loading', async ({ page }) => {
+  // /api/providers queries every provider and can take seconds: hold it back.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route('**/api/providers', async (route) => { await held; await route.continue(); });
+  await page.reload();
+  await page.locator('#btn-model-menu').click();
+  const menu = page.locator('#model-menu-popup');
+  await expect(menu.locator('.model-menu-item[data-model]')).toHaveCount(2);
+  await expect(menu.getByRole('menuitemradio', { name: 'Fake Fast' })).toBeVisible();
+  release();
+});

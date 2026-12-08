@@ -17,6 +17,7 @@ def _settings_payload(auth: Any) -> Dict[str, Any]:
         "model": auth.get_default_model(),
         "effort": auth.get_default_effort(),
         "mcp_mode": auth.get_mcp_mode(),
+        "local_first": auth.get_local_first(),
     }
 
 
@@ -39,6 +40,8 @@ def update_settings(req: Request) -> Response:
         auth.set_default_model(str(body["model"]))
     if body.get("effort"):
         auth.set_default_effort(str(body["effort"]))
+    if "local_first" in body:
+        auth.set_local_first(body.get("local_first") is True)
     if body.get("mcp_mode"):
         new_mode = str(body["mcp_mode"]).strip().lower()
         auth.set_mcp_mode(new_mode)
